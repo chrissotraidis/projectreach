@@ -5,7 +5,7 @@ For the current candidate-selection policy and release procedure, use
 below explain previous experiments; they do not enable public binary delivery
 or replace the clean PadMint and physical-device checks.
 
-**2026-12-01 candidate:** HaloPad 0.3.18 pins OpenCE build 410
+**2026-12-01 release:** HaloPad 0.3.18 ships OpenCE build 410
 (`d3c46cb50f155b17b122c74a477d68d020046fbe`), still network version 44, for
 upstream's fixes since 0.3.17's build 359. OpenCE 410 plays with a range of
 versions (43 and 44, only 44 on MCC maps). HaloPad keeps upstream's range and lets
