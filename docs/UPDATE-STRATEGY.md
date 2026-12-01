@@ -5,6 +5,13 @@ For the current candidate-selection policy and release procedure, use
 below explain previous experiments; they do not enable public binary delivery
 or replace the clean PadMint and physical-device checks.
 
+**2026-12-01 candidate:** HaloPad 0.3.18 pins OpenCE build 410
+(`d3c46cb50f155b17b122c74a477d68d020046fbe`), still network version 44, for
+upstream's fixes since 0.3.17's build 359. OpenCE 410 plays with a range of
+versions (43 and 44, only 44 on MCC maps). HaloPad keeps upstream's range and lets
+the signed policy widen it only outside MCC games; the app's clamp still reduces
+every policy row to the engine's own version.
+
 **2026-11-15 candidate:** HaloPad 0.3.16 pins OpenCE build 359
 (`1519c65facbb068e44b956da2769198a83a17847`), network version 44, replacing
 0.3.15's build 343/network 41. Current network-44 games require the rebuilt app.

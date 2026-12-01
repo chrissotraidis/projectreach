@@ -1,7 +1,7 @@
 # Xbox engine (second HaloPad engine)
 
-**Current release candidate, 2026-11-15:** HaloPad 0.3.16 builds replay
-`config/xbox-release.json` (OpenCE 359, network version 44) with the
+**Current release candidate, 2026-12-01:** HaloPad 0.3.18 builds replay
+`config/xbox-release.json` (OpenCE 410, network version 44) with the
 `network-policy-v1` adaptation. Compatibility requires the engine's actual network
 version; the reader clamps stale policy rows that widened it. A policy cannot
 supply missing engine features ([UPDATE-STRATEGY.md](UPDATE-STRATEGY.md#network-compatibility-policy)).
@@ -11,7 +11,16 @@ See [UPDATE-STRATEGY.md](UPDATE-STRATEGY.md) and [STATUS.md](STATUS.md) for curr
 release and acceptance evidence. The dated engine investigations below are
 historical and do not change the current default.
 
-HaloPad 0.3.16 moves from OpenCE 343/network 41 to 359/network 44. OpenCE 359's
+HaloPad 0.3.18 moves from OpenCE 359 to 410, both network version 44. Build 410's
+renderer, shader, camera and input sources are byte-identical to 359's, so their
+adaptations and the #45 static geometry fix apply unchanged. Its version range
+(`HALO_PORT_NETWORK_VERSION_ADVERTISED` and `_PLAYS`) is bridged where
+`halo_port_limits.h` defines it. Its 32 new Android host imports (MCC package
+hashing and the Steam Workshop client) are answered in `port/xbox/xg_mcc_steam.c`
+as OpenCE's non-Android builds answer them: the guest hashes packages itself and
+the Workshop screen lists nothing.
+
+HaloPad 0.3.16 moved from OpenCE 343/network 41 to 359/network 44. OpenCE 359's
 MCC tag window (`host_mcc_memory_reserve`/`_release`) is a fixed 64 MiB guest
 range kept out of ordinary guest allocations, as on upstream's Android host. Its
 MCC package files use upstream's `posix_mcc_*.c`; HaloPad publishes downloads

@@ -218,11 +218,20 @@ def main():
         out.write("\tcmp\tw16, w17\n\tb.hs\tL_trap\n\ttst\tw16, #3\n\tb.ne\tL_trap\n")
         out.write("\tadrp\tx17, _xg_table@PAGE\n\tadd\tx17, x17, _xg_table@PAGEOFF\n")
         out.write("\tldrsw\tx16, [x17, w16, uxtw]\n\tadd\tx16, x17, x16\n\tbr\tx16\n")
-        # dispatch: one 32-bit offset (from _xg_table) per 4-byte guest slot
-        out.write("\t.section __TEXT,__const\n\t.p2align 2\n\t.globl _xg_table\n_xg_table:\n")
+        # dispatch: one 32-bit offset (from _xg_table) per 4-byte guest slot. The
+        # table stays in __text and each offset is a .set, which the assembler
+        # resolves to a constant. As relocations, OpenCE 410's 1.29 million unique
+        # addends exceed Apple ld's limit ("too many large addends").
+        out.write("\t.p2align 2\n\t.globl _xg_table\n_xg_table:\n")
+        out.write("\t.set\tLd_trap, L_trap - _xg_table\n")
         valid = set(seen)
         for slot in range(text_start, text_end, 4):
-            out.write("\t.long\t%s - _xg_table\n" % (lab(slot) if slot in valid else "L_trap"))
+            if slot in valid:
+                offset = "Ld" + lab(slot)[1:]
+                out.write("\t.set\t%s, %s - _xg_table\n" % (offset, lab(slot)))
+            else:
+                offset = "Ld_trap"
+            out.write("\t.long\t%s\n" % offset)
         out.write("\t.globl _xg_text_start\n\t.set _xg_text_start, 0x%x\n" % text_start)
         out.write("\t.globl _xg_text_slots\n\t.set _xg_text_slots, %d\n" % (text_size // 4))
     print("translated %d instructions, %d imports" % (len(seen), len(imports)))

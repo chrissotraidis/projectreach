@@ -85,8 +85,8 @@ Pick the path for the computer you have. Both are free.
 | Mac with Apple silicon | Xbox edition, or both editions | [PadMint](#on-an-apple-silicon-mac) |
 | Windows, Linux, an Intel Mac, or anything else | Xbox edition | [GitHub, in your browser](#on-windows-linux-or-any-computer) |
 
-[HaloPad 0.3.16](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.16)
-builds OpenCE 359 (network version 44), with dedicated server browsing through native HTTPS.
+[HaloPad 0.3.18](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.18)
+builds OpenCE 410 (network version 44), with dedicated server browsing through native HTTPS.
 Custom Edition 1.10 remains available in combined builds. See the
 [status log](docs/STATUS.md) for validation and untested coverage.
 
@@ -159,12 +159,14 @@ The device install script now stops an Xbox-only replacement when it finds your
 Custom Edition game files; other signing tools may not perform this check.
 
 **Online play requires compatible game engines.** Each HaloPad release builds the OpenCE
-revision recorded in `config/xbox-release.json`. HaloPad 0.3.16 builds OpenCE
-359, network version 44. **Updates…** on the edition picker shows your installed
+revision recorded in `config/xbox-release.json`. HaloPad 0.3.18 builds OpenCE
+410, network version 44. **Updates…** on the edition picker shows your installed
 engine and network version.
 
-Updating from 0.3.15 requires a rebuilt app; refreshing the signed network policy
-cannot upgrade its OpenCE 343/network 41 engine.
+HaloPad 0.3.16 and 0.3.17 also use network version 44, so they still play with
+0.3.18 and current OpenCE games. OpenCE 410 additionally plays with network
+version 43 outside MCC maps. Updating from 0.3.15 or earlier requires a rebuilt
+app; refreshing the signed network policy cannot upgrade an older engine.
 
 HaloPad's corrected policy keeps each engine on its actual network version. A signed compatibility
 file cannot add features such as custom-map downloading or make an older engine understand a changed
@@ -174,6 +176,15 @@ Xbox checkpoints may need a level restart after an engine change.
 
 ## What's new
 
+- **0.3.18: OpenCE 410, network version 44.** Updates the Xbox engine to current
+  OpenCE. Hosts send maps to joiners faster, co-op cutscenes are fixed (including
+  on dedicated servers and when skipped), public games a player hosts have text
+  chat, the server browser sorts by players, and AI is removed from units marked
+  dead. Overshield colors and the first-person shield effect are fixed. OpenCE's
+  new Steam Workshop sign-in is Android-only; on HaloPad its screen lists nothing.
+  The PC Custom Edition engine is unchanged.
+- **0.3.17: right on a TV.** When an iPad shows HaloPad on a TV or monitor as an
+  extended display, the game comes up the right way up and fills the screen.
 - **0.3.16: OpenCE 359, network version 44.** Updates the Xbox engine for current
   OpenCE multiplayer: players can stand on and ride moving vehicles, Map Sharing
   offers MCC map packages automatically, and dedicated servers support `!switch`
