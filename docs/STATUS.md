@@ -1,5 +1,67 @@
 # HaloPad status
 
+## HaloPad 0.3.18: OpenCE 410
+
+**Candidate, 2026-12-01:** HaloPad 0.3.18/build 1 pins OpenCE
+[build 410](https://github.com/OpenCommunityEdition/OpenCE/releases/tag/build-410)
+(`d3c46cb50f155b17b122c74a477d68d020046fbe`), still network version 44, so 0.3.16 and
+0.3.17 players keep playing with it. It brings upstream's 75 commits since 0.3.17's build
+359: faster host map transfers, co-op cutscene and skip-checkpoint fixes, AI removed from
+units marked dead, overshield and first-person shield fixes, text chat in player-hosted
+public games and a player-count browser sort. Build 410 also plays with network version 43
+outside MCC maps.
+
+Upstream review against 359 and how each change is handled:
+
+- **Renderer, shader, camera, input:** byte-identical to 359, so 410 joins the reviewed
+  359 family by exact hash; border, filtering, counting, water, presentation, direct camera
+  and the #45 static geometry fix apply unchanged. `host_imports.list` gains 32 imports,
+  and its new hash is added to the input bridge's reviewed list.
+- **Network bridge:** 410 replaces exact matching with
+  `HALO_PORT_NETWORK_VERSION_ADVERTISED` and `HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc)`
+  in `halo_port_limits.h`. The bridge now redefines those two macros for the guest:
+  the advertised version follows the signed policy, and a version plays when upstream's
+  range accepts it or, outside MCC games, when the policy does. Without a policy both
+  equal upstream's rule. The join request's fallback carries the announced version, as
+  in 359. Every remaining direct use is reviewed by count (logs, a static default
+  replaced before each join, newer/older wording in branches that already refused the
+  version), `_OLDEST` uses are limited to the refused-join log line, and any other
+  definition of a network version macro fails the build. `server_commands.c` changed;
+  its two uses remain inside `HALO_SERVER_BUILD` and are pinned by hash.
+- **Native host:** the new Android imports (MCC package hashing, file SHA-256 and the
+  Steam Workshop client) are answered in `port/xbox/xg_mcc_steam.c` as OpenCE's own
+  non-Android builds answer them. No hashing job starts, so the guest fingerprints packages
+  itself, as 359 did; a joiner's Workshop install never begins and the host's own offer is
+  used. OpenCE shows the STEAM WORKSHOP row on Android builds, so HaloPad shows it too, with
+  an empty list.
+- **Linker limit:** with 410's image, both Apple hosts failed to link with ld's
+  `too many large addends` assertion. The dispatch table's 1.29 million
+  `L_x - _xg_table` entries were cross-section relocations, each with its own addend.
+  `translate.py` now keeps the table in `__text` and writes each entry through
+  `.set`, which the assembler resolves to a constant (the object's relocations drop
+  from 2,581,831 to 655). Decoded table entries point at the same translated instructions.
+
+Validation of `d8f6265` (runtime sources identical to the release commit):
+
+- The full suite passes with Apple Python 3.9.6 (618 tests, 17 skipped) apart from the two
+  `pefile` import errors this Mac already had. It includes new
+  `tests/test_xbox_network_bridge_410.py`: bridged macros compiled against the
+  production policy for both platforms, exact 410 sources and unreviewed-use rejection.
+- PadMint player checks (PadMint main `aeb6c41`, 0.6.12, labeled placeholder disc,
+  empty folders) pass for iPhone/iPad and Mac. The strict package audit passes for both:
+  OpenCE 410/network 44, 51 runtime-source hashes, 38 notices; guests differ only in the
+  two-byte diagnostic timestamp. As before, the iOS audit used the builder's verified app,
+  since PadMint adds its launch link to the delivered IPA after signing.
+- **Mac:** the Mac package, re-signed ad hoc under an isolated test container's bundle ID
+  with existing map copies, reaches Halo's main menu: 0 GL errors over 30 s.
+- **iPhone 14:** installed in place over 0.3.12/build 1 with the iPhone profile. Two
+  independent pre-install reads matched all 330 files; after installation every game,
+  save and preference file is unchanged (only iOS's dyld cache and launch snapshots
+  changed). It starts OpenCE 410 with the published policy (exact 44) and reaches the main
+  menu at 57.6 and 58.9 fps over two 30-second windows, 0 GL errors.
+- Not tested: a campaign level, multiplayer with another player, map transfer, MCC maps,
+  co-op, or the iPad Pro (its combined Custom Edition build was left unchanged).
+
 ## Stale level geometry after a map change — 2026-11-18 (unreleased)
 
 [#45](https://github.com/chrissotraidis/projectreach/issues/45): after joining another match,
