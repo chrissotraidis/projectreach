@@ -2,7 +2,25 @@
 
 ## HaloPad 0.3.18: OpenCE 410
 
-**Candidate, 2026-12-01:** HaloPad 0.3.18/build 1 pins OpenCE
+**Published 2026-12-01:** [HaloPad 0.3.18](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.18)
+is released from `86af521`, merging [#64](https://github.com/chrissotraidis/projectreach/pull/64).
+The public latest release resolves to `v0.3.18`; anonymous recipe/checksum downloads match
+the staged files byte for byte, PadMint's release gate passes for them and its catalog audit
+reports no problems.
+
+| Clean PadMint check | iPhone/iPad | Mac |
+| --- | --- | --- |
+| Before tagging, final clean checkout `86af521` | 254.78 s — pass | 238.94 s — pass |
+| After publication, no checkout supplied | 394.49 s — pass | 343.94 s — pass |
+
+- All four used PadMint main `aeb6c41` (0.6.12), Apple Python 3.9.6, separate empty
+  folders and the labeled placeholder disc. Both public checks built `v0.3.18` at
+  `86af521`. Strict audits pass for the pre-tag and public packages (OpenCE 410/network
+  44, 51 runtime-source hashes, 38 notices; guests differ only in the diagnostic timestamp).
+- The first pre-tag and first public iPhone/iPad attempts stopped when OpenCE's configure
+  could not reach `musl.libc.org` (connection timeout); each passed when rerun once.
+
+HaloPad 0.3.18/build 1 pins OpenCE
 [build 410](https://github.com/OpenCommunityEdition/OpenCE/releases/tag/build-410)
 (`d3c46cb50f155b17b122c74a477d68d020046fbe`), still network version 44, so 0.3.16 and
 0.3.17 players keep playing with it. It brings upstream's 75 commits since 0.3.17's build

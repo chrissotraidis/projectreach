@@ -1,6 +1,6 @@
 # Xbox engine (second HaloPad engine)
 
-**Current release candidate, 2026-12-01:** HaloPad 0.3.18 builds replay
+**Current release, 2026-12-01:** HaloPad 0.3.18 builds replay
 `config/xbox-release.json` (OpenCE 410, network version 44) with the
 `network-policy-v1` adaptation. Compatibility requires the engine's actual network
 version; the reader clamps stale policy rows that widened it. A policy cannot
