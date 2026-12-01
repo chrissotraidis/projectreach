@@ -17,7 +17,7 @@ INC="$WORK/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include"
 CFLAGS="-O2 -g -Wall -Wno-unused-function -I$ROOT/port/xbox -I$OUT -I$INC -I/opt/homebrew/include -mmacosx-version-min=14.4"
 OBJ="$OUT/obj-macos"
 mkdir -p "$OBJ"
-for f in xg_memory xg_thread xg_syscall xg_gl xg_sdl xg_posix xg_main_macos; do
+for f in xg_memory xg_thread xg_syscall xg_gl xg_sdl xg_posix xg_mcc_steam xg_main_macos; do
 	clang $CFLAGS -c "$ROOT/port/xbox/$f.c" -o "$OBJ/$f.o"
 done
 clang $CFLAGS -c "$OUT/xg_gl_gen.c" -o "$OBJ/xg_gl_gen.o"

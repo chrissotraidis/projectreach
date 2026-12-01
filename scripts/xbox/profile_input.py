@@ -22,7 +22,10 @@ REVIEWED = {
               # overlay-device imports; HaloPad implements each on its hosts.
               'f373b1ba6fc340334bb423f539135cf4e86840d14848786ae3208bdeb6ff1db2',
               # Build359 adds the MCC tag-memory reservation imports.
-              '36634569b466f20f7b5639246d22a54c31eca1734f8f4cfb24dd7234ecec418f'},
+              '36634569b466f20f7b5639246d22a54c31eca1734f8f4cfb24dd7234ecec418f',
+              # Build410 adds MCC hashing and Steam Workshop imports; HaloPad's
+              # hosts answer them as OpenCE's non-Android builds do.
+              'f204c1ea972879ccf63d4d2f2367cafa928a4f2af855dbab5512a4d33a1d73f4'},
     # Build206 only defers the key-repeat clock read until the key is down;
     # input_frame_begin and the preference fields consumed below are unchanged.
     INPUT: {'67177fe1b16ba8e0962afd3423bd705ea6f306a6555c8ab56d3371daeaef5313',

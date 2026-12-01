@@ -76,6 +76,9 @@ REVIEWED_RENDERERS = {
     # before the first present blit. Every HaloPad anchor is unchanged.
     '1519c65facbb068e44b956da2769198a83a17847':
         border_sampling.GLES_359_RENDERER_SHA256,
+    # Build410's renderer and shader are byte-identical to 359's.
+    'd3c46cb50f155b17b122c74a477d68d020046fbe':
+        border_sampling.GLES_359_RENDERER_SHA256,
 }
 ENGINE_LOCK = pathlib.Path(__file__).resolve().parents[2] / 'config/xbox-engine.lock.json'
 ENGINE_CHECKOUT = pathlib.Path(__file__).resolve().parents[2] / 'ref/xbox-build/vol/engine'
@@ -334,6 +337,9 @@ REVIEWED_CAMERA = {
     # yet drawn; the Android guard this adaptation removes is unchanged.
     '1519c65facbb068e44b956da2769198a83a17847':
         '46bf0c6b79b60e5fd6b01a2ed66414387272d9930dc5826be32168e29ba04bcb',
+    # Build410's render_interpolation.c is byte-identical to 359's.
+    'd3c46cb50f155b17b122c74a477d68d020046fbe':
+        '46bf0c6b79b60e5fd6b01a2ed66414387272d9930dc5826be32168e29ba04bcb',
 }
 CAMERA_ANCHOR = b'#ifdef HALO_ANDROID\n\t(void)local_player_index;\n\treturn observer;\n#else\n'
 CAMERA_REPLACE = (b'#if 0 /* HaloPad: the view turns the frame the finger moves (display.direct_camera) */\n'
@@ -353,6 +359,19 @@ def static_geometry_fixed(name, renderer):
     """Build 359's renderer takes upstream's stale static geometry fix (#45) with the
     network policy; earlier builds keep their recorded recipes."""
     return name in NETWORK_ADAPTATIONS and renderer == border_sampling.GLES_359_RENDERER_SHA256
+
+
+# Builds whose network version range is two macros (network_bridge.ranged_recipe).
+RANGED_NETWORK_REVISIONS = ('d3c46cb50f155b17b122c74a477d68d020046fbe',)
+
+
+def ranged_network(revision):
+    if revision in RANGED_NETWORK_REVISIONS:
+        return True
+    if revision in REVIEWED_RENDERERS:
+        return False
+    limits = _latest_source(revision, network_bridge.LIMITS)
+    return limits is not None and network_bridge.RANGE_PLAYS in limits
 
 
 def identity(name=None, revision=None):
@@ -381,10 +400,12 @@ def identity(name=None, revision=None):
     if name in CAMERA_ADAPTATIONS:
         camera = REVIEWED_CAMERA.get(revision) or _latest_hash(revision, CAMERA_SOURCE)
         if not camera:
-            raise ValueError('Direct camera is reviewed only for builds 85, 119, 125, 206, 208, 244, 273, 294, 343 and 359; review render_interpolation.c first')
+            raise ValueError('Direct camera is reviewed only for builds 85, 119, 125, 206, 208, 244, 273, 294, 343, 359 and 410; review render_interpolation.c first')
         recipe += CAMERA_ANCHOR + CAMERA_REPLACE
         result['upstream_camera_sha256'] = camera
-    if name in NETWORK_ADAPTATIONS:
+    if name in NETWORK_ADAPTATIONS and ranged_network(revision):
+        recipe += network_bridge.ranged_recipe()
+    elif name in NETWORK_ADAPTATIONS:
         recipe += network_bridge.recipe(newer=border_sampling.is_gles_244_family(renderer),
                                         browser=renderer in (border_sampling.GLES_294_RENDERER_SHA256,
                                                              border_sampling.GLES_343_RENDERER_SHA256,
