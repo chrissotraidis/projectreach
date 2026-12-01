@@ -23,6 +23,14 @@ excluded from the guest, and its exact source is checked separately.
 Build359 sends the client's version in its join request, and the host refuses
 a direct join whose version differs. The request carries the announced
 version, and the host's check uses the same acceptance rule as discovery.
+Build410 plays with a range of versions through two macros in
+halo_port_limits.h, HALO_PORT_NETWORK_VERSION_ADVERTISED and _PLAYS. The
+bridge redefines those two for the guest instead of editing each caller: the
+announcement follows the policy, and the policy may widen what plays outside
+MCC games, never narrow upstream's range. The join request's fallback carries
+the announced version, as in 359. The remaining direct uses are logs, a static
+default replaced before every join, and newer/older wording inside branches
+that already found the version does not play.
 """
 import hashlib
 import pathlib
@@ -198,12 +206,98 @@ def recipe(newer=False, browser=False, queued=False, joined=False):
     return original
 
 
+# Build410: the version range is two macros; their exact upstream definitions.
+RANGE_ADVERTISED = b'#define HALO_PORT_NETWORK_VERSION_ADVERTISED HALO_PORT_NETWORK_VERSION\n'
+RANGE_PLAYS = (b'#define HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc) \\\n'
+               b'\t((unsigned int)(theirs) >= ((mcc) ? HALO_PORT_NETWORK_VERSION_OLDEST_MCC : '
+               b'HALO_PORT_NETWORK_VERSION_OLDEST) && \\\n'
+               b'\t(unsigned int)(theirs) <= HALO_PORT_NETWORK_VERSION)\n')
+RANGE_REPLACE = b'''#ifdef HALO_ANDROID
+/* HaloPad network policy v1: the version the app's verified policy announces,
+and the versions it plays with outside MCC games besides upstream's range */
+unsigned int host_halopad_network_announce_v1(unsigned int);
+unsigned int host_halopad_network_accepts_v1(unsigned int, unsigned int);
+#define HALO_PORT_NETWORK_VERSION_ADVERTISED host_halopad_network_announce_v1(HALO_PORT_NETWORK_VERSION)
+''' + RANGE_PLAYS.replace(b'HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc)', b'HALOPAD_UPSTREAM_PLAYS(theirs, mcc)') + b'''#define HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc) \\
+	(HALOPAD_UPSTREAM_PLAYS(theirs, mcc) || \\
+	(!(mcc) && host_halopad_network_accepts_v1(HALO_PORT_NETWORK_VERSION, (unsigned int)(theirs))))
+#else
+''' + RANGE_ADVERTISED + RANGE_PLAYS + b'#endif\n'
+RANGE_CLIENT_JOIN = (b'\t\tnetwork_game_client_join_version = advertised && advertised < HALO_PORT_NETWORK_VERSION &&\n'
+                     b'\t\t\tHALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised : HALO_PORT_NETWORK_VERSION;\n')
+RANGE_CLIENT_JOIN_REPLACE = b'''#ifdef HALO_ANDROID
+\t\t/* HaloPad network policy v1: else the version the app's policy announces */
+\t\tnetwork_game_client_join_version = advertised && advertised < HALO_PORT_NETWORK_VERSION &&
+\t\t\tHALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised :
+\t\t\t(word)HALO_PORT_NETWORK_VERSION_ADVERTISED;
+#else
+''' + RANGE_CLIENT_JOIN + b'#endif\n'
+# Build410 changes server_commands.c's other commands; its two uses (the
+# version command and status line) remain inside HALO_SERVER_BUILD.
+SERVER_ONLY_410 = {
+    **SERVER_ONLY_359,
+    pathlib.Path('port/linux/game/server_commands.c'): (2, '0486a1a34a9a4007dc9476ad53d5735aaaa3ae3b356a5ee7db403321c0cce0c3'),
+}
+# the direct uses left: client 4 (static default, join fallback twice, the
+# rejection's wording), server 1 (a log line), lobby 2 (the MCC fallback to
+# its own version, the newer-game count), menu 2 (newer/older wording)
+RANGE_USES = {CLIENT: 4, SERVER: 1, LOBBY: 2, MENU: 2}
+RANGE_OLDEST = re.compile(rb'\bHALO_PORT_NETWORK_VERSION_OLDEST(?:_MCC)?\b')
+RANGE_OLDEST_USES = {SERVER: 2}  # the refused join's log line
+REDEFINED = re.compile(rb'#[ \t]*(?:define|undef)[ \t]+HALO_PORT_NETWORK_VERSION')
+
+
+def ranged_recipe():
+    return b''.join((RANGE_ADVERTISED, RANGE_PLAYS, RANGE_REPLACE, RANGE_CLIENT_JOIN,
+                     RANGE_CLIENT_JOIN_REPLACE, IMPORT,
+                     str(SERVER_MODE_HEADER).encode(), SERVER_MODE_SHA256.encode(),
+                     *(str(path).encode() + str(count).encode() + digest.encode()
+                       for path, (count, digest) in sorted(SERVER_ONLY_410.items()))))
+
+
+def ranged(engine):
+    limits = engine / LIMITS
+    return limits.is_file() and RANGE_PLAYS in limits.read_bytes()
+
+
 def code_uses(source):
     return len(TOKEN.findall(COMMENT.sub(b'', source)))
 
 
+def check_ranged_uses(engine):
+    """Build410: the macros are bridged where they are defined; every direct use is reviewed."""
+    unexpected = []
+    known = {**RANGE_USES, **{path: count for path, (count, _) in SERVER_ONLY_410.items()}}
+    for path, expected in ((SERVER_MODE_HEADER, SERVER_MODE_SHA256),
+                           *((path, digest) for path, (_, digest) in SERVER_ONLY_410.items())):
+        if not (engine / path).is_file() or hashlib.sha256((engine / path).read_bytes()).hexdigest() != expected:
+            unexpected.append(f'{path} (unreviewed dedicated-server source/guard)')
+    for folder in ('source', 'port'):
+        for path in sorted((engine / folder).rglob('*')):
+            if path.suffix not in ('.c', '.h') or not path.is_file():
+                continue
+            relative = path.relative_to(engine)
+            if relative == LIMITS:
+                continue
+            code = COMMENT.sub(b'', path.read_bytes())
+            if REDEFINED.search(code):
+                unexpected.append(f'{relative} (redefines a network version macro)')
+            count = len(TOKEN.findall(code))
+            if count != known.get(relative, 0):
+                unexpected.append(f'{relative} ({count})')
+            oldest = len(RANGE_OLDEST.findall(code))
+            if oldest != RANGE_OLDEST_USES.get(relative, 0):
+                unexpected.append(f'{relative} (oldest version {oldest})')
+    if unexpected:
+        raise ValueError('OpenCE uses its network version in unreviewed places: ' + ', '.join(unexpected) +
+                         '; review the network bridge first')
+
+
 def check_uses(engine):
     """Every use must be bridged or in an exact reviewed server-only source."""
+    if ranged(engine):
+        check_ranged_uses(engine)
+        return
     unexpected = []
     lobby = (engine / LOBBY).read_bytes()
     browser = LOBBY_TOKEN_DEFINE in lobby
@@ -251,7 +345,12 @@ def adapt(path, original):
         if any(name.encode() in original for name in NAMES):
             raise ValueError('Upstream already declares a HaloPad network import; review upstream first')
         return original + IMPORT
+    if path == LIMITS:
+        result = _replace(original, RANGE_ADVERTISED, b'', 'advertised version')
+        return _replace(result, RANGE_PLAYS, RANGE_REPLACE, 'version range')
     if path == CLIENT:
+        if RANGE_CLIENT_JOIN in original:
+            return _replace(original, RANGE_CLIENT_JOIN, RANGE_CLIENT_JOIN_REPLACE, 'join request version')
         result = _replace(original, CLIENT_ANCHOR, CLIENT_ANCHOR + CLIENT_INSERT, 'join check')
         if code_uses(original) >= 2:
             result = _replace(result, CLIENT_TELL, CLIENT_TELL + CLIENT_INSERT, 'join rejection explanation')
@@ -290,6 +389,11 @@ def adapt(path, original):
 def changes(engine):
     check_uses(engine)
     result = []
+    if ranged(engine):
+        for path in (LIMITS, CLIENT, IMPORTS):
+            original = (engine / path).read_bytes()
+            result.append((engine / path, original, adapt(path, original)))
+        return result
     browser = LOBBY_TOKEN_DEFINE in (engine / LOBBY).read_bytes()
     for path in (CLIENT, SERVER, LOBBY, IMPORTS, *((MENU,) if browser else ())):
         original = (engine / path).read_bytes()

@@ -1,5 +1,5 @@
 {
-  "revision": "1519c65facbb068e44b956da2769198a83a17847",
-  "release": "build-359",
-  "note": "OpenCE build 359, network version 44. HaloPad 0.3.16 candidate; see docs/STATUS.md for validation and remaining gameplay checks. Moving upstream releases do not change this record."
+  "revision": "d3c46cb50f155b17b122c74a477d68d020046fbe",
+  "release": "build-410",
+  "note": "OpenCE build 410, network version 44 (plays with 43 outside MCC games). HaloPad 0.3.18 candidate; see docs/STATUS.md for validation and remaining gameplay checks. Moving upstream releases do not change this record."
 }

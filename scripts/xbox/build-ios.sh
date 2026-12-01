@@ -143,7 +143,7 @@ SYSROOT=$(xcrun --sdk $XSDK --show-sdk-path)
 CC="xcrun --sdk $XSDK clang -target $TARGET -isysroot $SYSROOT $CATALYST"
 CFLAGS="-O2 -g -Wall -Wno-unused-function -DGLES_SILENCE_DEPRECATION -DXG_BONJOUR=1 -fobjc-arc -I$ROOT/port/xbox -I$OUT -I/opt/homebrew/include $ANGLE_FLAGS"
 mkdir -p "$OBJ" "$APP"
-for f in xg_memory xg_thread xg_syscall xg_gl xg_posix xg_xiso; do
+for f in xg_memory xg_thread xg_syscall xg_gl xg_posix xg_mcc_steam xg_xiso; do
 	$CC $CFLAGS -I"$INC" -c "$ROOT/port/xbox/$f.c" -o "$OBJ/$f.o"
 done
 $CC $CFLAGS -I"$INC" -c "$OUT/xg_gl_gen.c" -o "$OBJ/xg_gl_gen.o"
