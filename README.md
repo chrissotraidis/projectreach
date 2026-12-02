@@ -469,5 +469,6 @@ HaloPad is an independent fan project. It is not affiliated with or endorsed by 
 Halo Studios. Halo and Halo: Custom Edition are trademarks of their respective owners. HaloPad grants
 no rights to Halo content: you need your own legitimate copy and are responsible for the laws that apply
 to it. Upstream notes that parts of the Xbox decompilation were reconstructed with help from leaked
-Bungie material; the Xbox edition currently remains a personal build. No project-wide license
-has been chosen yet; see [rights status](docs/RIGHTS-STATUS.md).
+Bungie material; the Xbox edition currently remains a personal build. HaloPad's own code is released under the
+[MIT License](LICENSE). Upstream projects keep their own licenses, and the license grants no
+rights to Halo content. See [rights status](docs/RIGHTS-STATUS.md).

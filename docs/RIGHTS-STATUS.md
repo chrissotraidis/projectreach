@@ -12,7 +12,7 @@ Chris explicitly assigned the HaloPad goal loop on 2026-09-06 and subsequently i
 | SR bundled udis86 1.7.2 | Inspected permissive source notices; built locally with notices retained in ignored copy | Retain all component notices if distribution is later authorized |
 | xboxrecomp at locked revision | Top-level MIT; runtime source inspected only | File/component provenance audit before adoption; root license is not blanket clearance |
 | UTP at locked revision | `RIGHTS_AND_LICENSES.md` states no top-level license grant; read as reference | No UTP implementation copied; explicit applicable rights decision before copying |
-| HaloPad scripts and documentation added in this session | New local integration work | No project-wide public license grant or release authorization inferred |
+| HaloPad scripts and documentation added in this session | New local integration work | MIT (see `LICENSE`); grants no rights to Halo content or upstream work |
 
 No permission is needed to continue ordinary authorized local engineering. G12 remains a separate gate for exact artifacts. This file is a project decision record, not a legal opinion.
 
