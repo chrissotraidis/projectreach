@@ -68,6 +68,7 @@ later), select **HaloPad**, choose iPhone/iPad or Mac, and choose your `.iso` or
 35 GB free. Unzip and open the Mac app, or sign and install the IPA with the
 [install guide](docs/INSTALL-IPHONE.md).
 
+<a id="on-windows-linux-or-any-computer"></a>
 **On Windows, Linux or any computer:** fork this repository, open **Actions** in your
 fork and run **Build HaloPad (Xbox edition)**. After about 15 minutes, download the
 run's artifact, which holds the iOS IPA, the Mac ZIP and `SHA256SUMS` for 7 days.
