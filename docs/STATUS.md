@@ -1,5 +1,10 @@
 # HaloPad status
 
+## To do: week of 7 December 2026
+
+1. **Background test before the next release ([#62](https://github.com/chrissotraidis/projectreach/pull/62), merged 5 December).** On an iPhone with the Xbox edition, send HaloPad to the background mid-match and bring it back. This needs a Halo Xbox disc image.
+2. **Waiting on contributors.** [#56](https://github.com/chrissotraidis/projectreach/pull/56) (Steam Workshop) and [#38](https://github.com/chrissotraidis/projectreach/pull/38) (Service Record) are drafts with conflicts.
+
 ## HaloPad 0.3.18: OpenCE 410
 
 **Published 2026-12-01:** [HaloPad 0.3.18](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.18)
