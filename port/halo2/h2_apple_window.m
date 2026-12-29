@@ -195,6 +195,7 @@ int h2_ios_frames_presented(void)
 void h2_ios_set_backgrounded(int backgrounded)
 {
 	atomic_store(&g_backgrounded, backgrounded ? 1 : 0);
+	port_gamepad_away(backgrounded ? 0xfu : 0u);
 }
 
 /* ---- Input queue (UIKit/GameController/HPOverlay -> Halo 2 game thread) ---- */
@@ -285,11 +286,6 @@ static unsigned char clamp_trigger(float v)
 
 static void publish_apple_pad_port0(void)
 {
-	if (!g_gamepad_claimed)
-	{
-		port_gamepad_connect(0);
-		g_gamepad_claimed = 1;
-	}
 	unsigned short buttons = 0;
 	unsigned char analog[8] = { 0 };
 	float lx = 0, ly = 0, rx = 0, ry = 0;
@@ -298,6 +294,22 @@ static void publish_apple_pad_port0(void)
 	GCController *hw = nil;
 	for (GCController *c in GCController.controllers)
 		if (c.extendedGamepad) { hw = c; break; }
+
+	pthread_mutex_lock(&g_input_lock);
+	struct h2_touch_state t = g_touch;
+	int use_touch = g_touch_active;
+	pthread_mutex_unlock(&g_input_lock);
+
+#if TARGET_OS_MACCATALYST
+	/* On Mac Catalyst, keep port 0 free for keyboard & mouse unless a controller or touch is active. */
+	if (!hw && !use_touch)
+		return;
+#endif
+	if (!g_gamepad_claimed)
+	{
+		port_gamepad_connect(0);
+		g_gamepad_claimed = 1;
+	}
 	if (hw)
 	{
 		GCExtendedGamepad *gp = hw.extendedGamepad;
@@ -322,11 +334,6 @@ static void publish_apple_pad_port0(void)
 		rx = gp.rightThumbstick.xAxis.value;
 		ry = gp.rightThumbstick.yAxis.value;
 	}
-
-	pthread_mutex_lock(&g_input_lock);
-	struct h2_touch_state t = g_touch;
-	int use_touch = g_touch_active;
-	pthread_mutex_unlock(&g_input_lock);
 
 	if (use_touch)
 	{

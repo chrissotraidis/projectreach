@@ -31,3 +31,14 @@
   - Sandboxed Mac Catalyst runtime smoke test (`HALOPAD_ENGINE=halo2 H2_FRAME_DUMP=.../frame.ppm`) -> **PASS** (`STILL_ALIVE`, reserved 4 GiB window at `0x7000000000` with zero `PROT_EXEC`, loaded 4 data-only segments, ran all 57 translated guest constructors, entered `port_low_main` at `0x205400d0`, initialized `save/{n,u,z}`, presented 900 KB 640×480 BGRA8 frame via MoltenVK + `H2MetalView` at ~7 ms/frame).
   - CE gate: `/opt/homebrew/bin/python3 -m unittest tests/test_xbox_only_package.py` (fixed `halo2_linked` guard in `scripts/build-ios-app.py`) -> **PASS** (all 494 `test_xbox_*.py` + all 11 `test_halo2_*.py` PASS); `scripts/check-repo-safety.sh` -> **PASS**.
 - **Next step:** Finish iOS Simulator `HaloPad.app` build, verify 3-card picker + Halo 2 zero-JIT startup on iPad Pro Simulator via T3 Code `device_*` tools, commit local checkpoint on `codex/halopad-halo2`, and run real disc milestones (`H2`, `H5`–`H10`) as soon as Chris's retail Halo 2 disc arrives in `ref/`.
+
+## 2026-12-28 (iteration 3) — H6 (Software Fallback), H9 (iOS Simulator App Build & All-3-SDK No-JIT Audit)
+
+- **Milestones:** H6 (software fallback verified), H9 (iOS Simulator `HaloPad.app` + `MoltenVK.framework` + all-SDK no-JIT audit), H10 prep
+- **Commands & results:**
+  - `nm -A -u ref/halo2-build/out/{maccatalyst,iphonesimulator,iphoneos}/libhalopad-halo2.a` -> **PASS** across all 3 Apple SDKs (`0` `sys_icache_invalidate`, `0` `execv`/`execve`/`fork`, single `mprotect` strictly `PROT_READ` in `h2_apple_memory.o`).
+  - `HALO2_PORT_GRAPHICS=software` smoke test in Mac Catalyst `HaloPad.app` -> **PASS** (`STILL_ALIVE`, 900 KB 640×480 `frame_sw.ppm` rendered via CPU fallback path).
+  - Updated `port/halo2/h2_apple_window.m` to keep port 0 free for keyboard/mouse on Mac Catalyst when no `GCController` or touch is active and to call `port_gamepad_away` on background/foreground transitions; rebuilt `libhalopad-halo2.a` for all 3 Apple SDKs.
+  - Built iOS Simulator OpenCE 410 (`scripts/xbox/build-ios.sh`) and packaged full iOS Simulator `HaloPad.app` (`scripts/build-ios-app.py --xbox-only`) with `libhalopad-halo2.a` (21 MiB) + `data/halo2/halo2_guest.elf` (7.3 MiB) + `Frameworks/MoltenVK.framework` (9.5 MiB) -> **PASS**; installed on `iPad Pro 13-inch (M5)` Simulator (`HaloPad.log` confirmed clean startup).
+  - `/opt/homebrew/bin/python3 -m unittest discover -s tests -p 'test_halo2_*.py'` -> **11/11 PASS**; `scripts/check-repo-safety.sh` -> **PASS**.
+- **Next step:** Waiting on Chris's retail Halo 2 disc image in `ref/` to run real-disc milestones (`H2` reference menu, `H5` HaloPad Mac menu, `H6` H2-vs-H5 screenshot parity, `H7` campaign + audio + input, `H8` saves, `H9`/`H10` iPad & iPhone Simulator boot/import/campaign).
