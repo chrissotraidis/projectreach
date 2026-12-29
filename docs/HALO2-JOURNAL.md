@@ -100,3 +100,22 @@
   - `scripts/check-repo-safety.sh`: **PASS**; `git -C ref/halo2-decompiled status --short`: clean.
   - Final clean Mac Catalyst package build: `scripts/builder/build.sh --xbox-only --mac --out generated/builder-h11 --zip generated/builder-h11/HaloPad-mac.zip` + `codesign --verify --deep --strict` **PASS**.
 - **Terminal state:** `HALO2_IOS_SIMULATOR_PLAYABLE` — stopping for Chris's decisions (GPL-3.0-or-later vs. MIT, MoltenVK & optional FFmpeg `libavcodec`, physical iPad/iPhone install OK, and git push/PR/merge approval).
+
+
+## 2026-12-29 — P0–P6 Optimization, Minimal LGPL FFmpeg (Bink + WMA), Widescreen & Project Reach Parity
+
+- **P1 (Minimal LGPL FFmpeg for Bink Films & WMA Music):**
+  - Added `config/halo2-ffmpeg.lock.json` (FFmpeg 7.1.1, SHA-256 verified, strictly `LGPL-2.1-or-later`, only `bink`, `binkaudio_dct`, `binkaudio_rdft`, `wmav2`) and `scripts/halo2/build-ffmpeg-apple.sh` building ~1.1 MB `libavcodec` + `libavutil` across `maccatalyst` (dylibs), `iphonesimulator`, and `iphoneos` (dynamic `.framework`s) with zero GPL code and zero Homebrew deps.
+  - Fixed `_h2_dispatch_lookup` in `scripts/halo2/translate.py` to resolve synthetic COM host callbacks (`0x1e000000..0x1e000fff`) needed by `movie.c` (`film_sound_send`), updated `port/halo2/h2_apple_compat.c` (`port_mac_dlopen`) and `scripts/build-ios-app.py` (`-Wl,-rpath`, Frameworks bundling, and `Notices/FFmpeg-LGPL-2.1.txt` + `MoltenVK-LICENSE.txt`).
+  - Verified live `intro_60.bik` playback (`docs/artifacts/2026-12-29/halo2-polish/P1/p1_bink_frame.png`, `P5/ipad_bink_live.png`), stereo Bink audio (RMS 894.7), and live Marty O'Donnell Halo 2 WMA music (RMS 373.4).
+- **P2 (Performance Optimization — `docs/HALO2-PERF.md`):**
+  - Split `rewrite_indirect_call` in `port/halo2/pass/h2_host_bias.cpp` into a predicted-hot host branch (1000:1) avoiding `_h2_dispatch_lookup(0)` and `x28` inline-asm barriers on Vulkan `vkCmd*` calls; added triple-buffered `MTLStorageModeShared` presentation ring + `displaySyncEnabled = NO` + `QOS_CLASS_USER_INTERACTIVE` in `port/halo2/h2_apple_window.m`; switched host objects to `-O3` without DWARF bloat (shrinking `libhalopad-halo2.a` from 21 MiB -> 13 MiB, -38%).
+  - Results on 300 heavy 3D Armory frames: locked **30.0 / 30.0 FPS**, median CPU **-20.1%** (16.48 -> 13.17 ms), p95 CPU **-39.5%** (24.77 -> 14.99 ms), Vulkan `record` **-35.7%** (2.63 -> 1.69 ms), Metal `present` **-30.2% med / -48.9% p95**, and `HALO2_PORT_GRAPHICS_CHECK=1` still **0 differing pixels byte-for-byte**.
+- **P3 & P4 (UX, Widescreen, Lifecycle & One-Command Builder Parity):**
+  - Added amber **Display: Widescreen 16:9 | Classic 4:3** segmented control on the Halo 2 picker card (`port/ios/HaloPadXbox.m`, default 16:9) and live **Fill Screen** toggle in `⋯` (`port/ios/HaloPadHalo2.m`).
+  - Wired `UIApplicationDidEnterBackgroundNotification` / `WillEnterForeground` / `AVAudioSessionInterruptionNotification` -> `h2_ios_set_backgrounded` + `pthread_cond_wait` game-thread parking + `AudioQueuePause/Start`: verified Simulator background CPU drops from **424.8% -> 2.1%** (iPad) and **459.1% -> 4.0%** (iPhone) and resumes cleanly.
+  - Updated `HPHalo2BackupSaves` to back up only player saves (`save/u/`, 8.0 MB) and skip transient Xbox/Vulkan caches (`n/`, `t/`, `z/`, `driver-code`, `shapes.bin`, ~760 MB); added `-supportedInterfaceOrientations` parity and per-import progress state.
+  - Added source-hashed incremental caching (`0.098s` reuse) to `scripts/halo2/build-apple.py` and automatic Halo 2 + MoltenVK + LGPL FFmpeg integration into `scripts/builder/build.sh`; updated `README.md`, `docs/PLAYER_GUIDE.md`, and `tests/test_halo2_*.py` (13/13 PASS).
+- **P5 & P6 (Simulators + Final Regression Gate):**
+  - Verified 16:9 Widescreen + Bink + `Fill Screen` + background CPU parking across Mac Catalyst, **iPad Pro 13-inch (M5)** Simulator, and **iPhone 17 Pro** Simulator (`docs/artifacts/2026-12-29/halo2-polish/P5/*.png`).
+  - Final `scripts/builder/build.sh --xbox-only --mac` PASS, `test_xbox_*.py` **494/494 PASS**, `test_halo2_*.py` **13/13 PASS**, 3-SDK `nm` no-JIT audit PASS, `scripts/check-repo-safety.sh` PASS, `ref/halo2-decompiled/` clean.

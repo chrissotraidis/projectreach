@@ -39,7 +39,7 @@ You need a disc image of **Halo 2 for the original Xbox (2004 retail, no title u
 | **Required files copied** | `default.xbe`, `maps/` (including `maps/fonts/`), and `bink/` into `Documents/Halo 2` |
 | **Free space** | About 4 to 5 GB on the device you play on, plus space for the image while importing |
 
-**These will not work for Halo 2:** Halo: Combat Evolved, Halo 2 title updates / other builds, Halo 2 for Vista/PC, Xbox 360, or the Master Chief Collection. HaloPad checks the retail `default.xbe` SHA-256 and map build before copying. Halo 2 saves stay in `Documents/Halo 2/save` and are backed up automatically before an engine pin change.
+**These will not work for Halo 2:** Halo: Combat Evolved, Halo 2 title updates / other builds, Halo 2 for Vista/PC, Xbox 360, or the Master Chief Collection. HaloPad checks the retail `default.xbe` SHA-256 and map build before copying. Choose **Widescreen 16:9** or **Classic 4:3** on the Halo 2 card (and toggle **Fill Screen** live in **⋯**). Halo 2 saves (`save/u`) stay in `Documents/Halo 2/save` and are backed up automatically before an engine pin change (excluding transient scratch caches). When `llvm@22` and `lld@22` are installed (`brew install llvm@22 lld@22`), `scripts/builder/build.sh --xbox-only` builds and caches Halo 2, MoltenVK, and minimal LGPL FFmpeg (for Bink intro films and WMA music) automatically alongside OpenCE.
 
 Make the disc image from a Halo disc you own. If you already play Halo in the xemu Xbox emulator,
 the file you use there works here too. HaloPad checks the file when you add it: a message that it

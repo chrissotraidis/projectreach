@@ -157,13 +157,15 @@ def xbox_parts(target):
         '-Wl,-U,_h2_ios_frames_presented', '-Wl,-U,_h2_ios_controller_connected',
         '-Wl,-U,_h2_ios_set_touch_state', '-Wl,-U,_h2_ios_clear_touch_state',
         '-Wl,-U,_h2_ios_add_look', '-Wl,-U,_h2_ios_key_event', '-Wl,-U,_h2_ios_mouse_button',
-        '-Wl,-U,_h2_ios_mouse_wheel', '-Wl,-U,_h2_ios_set_backgrounded', '-Wl,-U,_h2_log_sink',
+        '-Wl,-U,_h2_ios_mouse_wheel', '-Wl,-U,_h2_ios_set_backgrounded',
+        '-Wl,-U,_h2_ios_set_widescreen', '-Wl,-U,_h2_ios_set_fill_screen', '-Wl,-U,_h2_log_sink',
     ]
     halo2_shell = [ROOT / 'port' / 'ios' / 'HaloPadHalo2.m', ROOT / 'port' / 'halo2' / 'h2_xiso.c',
                    '-I', str(ROOT / 'port' / 'halo2'), *halo2_weak]
     halo2_lib = ROOT / 'ref' / 'halo2-build' / 'out' / sdk / 'libhalopad-halo2.a'
     if halo2_lib.is_file():
-        halo2_shell += ['-Wl,-force_load', halo2_lib, '-framework', 'Metal', '-framework', 'QuartzCore',
+        rpath = '@executable_path/../Frameworks' if 'macabi' in target else '@executable_path/Frameworks'
+        halo2_shell += ['-Wl,-force_load', halo2_lib, '-Wl,-rpath,' + rpath, '-framework', 'Metal', '-framework', 'QuartzCore',
                         '-framework', 'AudioToolbox', '-framework', 'CoreFoundation',
                         '-Wl,-U,_port_host_fopen', '-Wl,-U,_port_startup_values_missing',
                         '-Wl,-U,_sound_game_update_waiting']
@@ -374,6 +376,32 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
                     shutil.rmtree(dst_fw)
                 shutil.copytree(mvk_fw, dst_fw)
                 subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_fw)], check=True)
+        # Bundle minimal LGPL-2.1+ FFmpeg (libavcodec + libavutil) for Bink films and WMA music, if built.
+        ff_dir = ROOT / 'ref' / 'halo2-build' / 'ffmpeg' / 'out' / sdk_name
+        notices_dir = res / 'Notices'
+        notices_dir.mkdir(parents=True, exist_ok=True)
+        if mac:
+            for dylib in sorted(ff_dir.glob('libav*.dylib')) if ff_dir.is_dir() else []:
+                fw.mkdir(parents=True, exist_ok=True)
+                dst_lib = fw / dylib.name
+                shutil.copy2(dylib, dst_lib)
+                dst_lib.chmod(0o755)
+                subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_lib)], check=True)
+        else:
+            for fw_src in sorted(ff_dir.glob('libav*.framework')) if ff_dir.is_dir() else []:
+                fw.mkdir(parents=True, exist_ok=True)
+                dst_fw = fw / fw_src.name
+                if dst_fw.exists():
+                    shutil.rmtree(dst_fw)
+                shutil.copytree(fw_src, dst_fw)
+                subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_fw)], check=True)
+        for notice_src, notice_name in (
+            (ff_dir / 'FFmpeg-LGPL-2.1.txt', 'FFmpeg-LGPL-2.1.txt'),
+            (pathlib.Path('/opt/homebrew/Cellar/molten-vk/1.4.2/LICENSE'), 'MoltenVK-LICENSE.txt'),
+            (ROOT / 'ref' / 'halo2-decompiled' / 'COPYING', 'halo2-decompiled-GPL-3.0.txt'),
+        ):
+            if notice_src.is_file():
+                shutil.copy2(notice_src, notices_dir / notice_name)
     if pc:
         for m in sorted((run_core.IMAGE.parent / 'modules').iterdir()):
             if (m / 'image.bin').is_file():

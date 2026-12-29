@@ -235,9 +235,18 @@ def main():
         out.write("\tcmp\tw16, w17\n\tb.hs\tL_trap\n\ttst\tw16, #3\n\tb.ne\tL_trap\n")
         out.write("\tadrp\tx17, _h2_table@PAGE\n\tadd\tx17, x17, _h2_table@PAGEOFF\n")
         out.write("\tldrsw\tx16, [x17, w16, uxtw]\n\tadd\tx16, x17, x16\n\tbr\tx16\n")
-        # void *h2_dispatch_lookup(uint32_t guest_pc): returns translated code address or NULL
+        # void *h2_dispatch_lookup(uint32_t guest_pc): returns translated code address,
+        # synthetic host callback pointer (0x1e000000..0x1e000fff), or NULL.
         out.write("\t.globl _h2_dispatch_lookup\n\t.p2align 2\n_h2_dispatch_lookup:\n")
         out.write("\tcbz\tw0, L_lookup_null\n")
+        out.write("\tmovz\tw16, #0x1e00, lsl #16\n")
+        out.write("\tsub\tw17, w0, w16\n")
+        out.write("\tcmp\tw17, #0x1000\n\tb.hs\tL_lookup_guest\n")
+        out.write("\ttst\tw17, #3\n\tb.ne\tL_lookup_null\n")
+        out.write("\tlsr\tw17, w17, #2\n")
+        out.write("\tadrp\tx16, _h2_host_callbacks@PAGE\n\tadd\tx16, x16, _h2_host_callbacks@PAGEOFF\n")
+        out.write("\tldr\tx0, [x16, x17, lsl #3]\n\tret\n")
+        out.write("L_lookup_guest:\n")
         out.write("\n".join(movc("w16", text_start)) + "\n")
         out.write("\tsub\tw16, w0, w16\n")
         out.write("\n".join(movc("w17", text_size)) + "\n")

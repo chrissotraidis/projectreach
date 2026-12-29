@@ -32,6 +32,8 @@ extern BOOL HPHalo2HasData(void) __attribute__((weak));
 extern NSDictionary *HPHalo2BuildInfo(void) __attribute__((weak));
 extern NSString *HPHalo2ReleaseLabel(NSDictionary *build) __attribute__((weak));
 extern NSString *HPHalo2AboutSummary(void) __attribute__((weak));
+extern BOOL HPHalo2WidescreenEnabled(void) __attribute__((weak));
+extern void HPHalo2SetWidescreenEnabled(BOOL enabled) __attribute__((weak));
 extern UIViewController *HPHalo2ViewControllerMake(void (^returnToChooser)(void)) __attribute__((weak));
 
 #if TARGET_OS_MACCATALYST
@@ -834,6 +836,32 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 	return stack;
 }
 
+- (UIView *)halo2DisplayChoice
+{
+	UISegmentedControl *choice = [[UISegmentedControl alloc] initWithItems:@[ @"Widescreen 16:9", @"Classic 4:3" ]];
+	UILabel *caption = chooser_label(@"Display", UIFontTextStyleFootnote, UIFontWeightSemibold, [UIColor colorWithWhite:0.72 alpha:1]);
+	UILabel *note = chooser_label(@"Widescreen fills 16:9 screens with a wider field of view. Classic keeps the original 4:3 framing.",
+		UIFontTextStyleCaption1, UIFontWeightRegular, [UIColor colorWithWhite:0.72 alpha:1]);
+	[note setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+	UIStackView *stack;
+	BOOL wide = HPHalo2WidescreenEnabled ? HPHalo2WidescreenEnabled() : YES;
+	choice.selectedSegmentIndex = wide ? 0 : 1;
+	choice.accessibilityIdentifier = @"engine.halo2.widescreen";
+	choice.accessibilityLabel = @"Halo 2 display";
+	choice.selectedSegmentTintColor = [UIColor colorWithRed:0.96 green:0.72 blue:0.24 alpha:1];
+	[choice setTitleTextAttributes:@{ NSForegroundColorAttributeName: UIColor.blackColor } forState:UIControlStateSelected];
+	[choice setTitleTextAttributes:@{ NSForegroundColorAttributeName: UIColor.whiteColor } forState:UIControlStateNormal];
+	[choice addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+		UISegmentedControl *control = action.sender;
+		if (HPHalo2SetWidescreenEnabled)
+			HPHalo2SetWidescreenEnabled(control.selectedSegmentIndex == 0);
+	}] forControlEvents:UIControlEventValueChanged];
+	stack = [[UIStackView alloc] initWithArrangedSubviews:@[ caption, choice, note ]];
+	stack.axis = UILayoutConstraintAxisVertical;
+	stack.spacing = 6;
+	return stack;
+}
+
 - (UIButton *)footerButton:(NSString *)title symbol:(NSString *)symbol identifier:(NSString *)identifier action:(SEL)action
 {
 	UIButtonConfiguration *configuration = [UIButtonConfiguration plainButtonConfiguration];
@@ -902,7 +930,7 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 			about:@"The original 2004 Xbox campaign, from your own retail disc."
 			ready:h2_ready status:h2_ready ? @"Ready to play" : @"Add your Halo 2 disc image first"
 			play:h2_ready ? @"Play Halo 2" : @"Add Your Halo 2 Disc" identifier:@"engine.halo2" action:@selector(chooseHalo2)
-			last:[last isEqual:@"halo2"] extra:nil button:&halo2_play];
+			last:[last isEqual:@"halo2"] extra:[self halo2DisplayChoice] button:&halo2_play];
 		[cardViews addObject:halo2];
 	}
 	cards = [[UIStackView alloc] initWithArrangedSubviews:cardViews];

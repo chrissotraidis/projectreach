@@ -249,10 +249,10 @@ void *port_mac_dlopen(const char *name, int mode)
 			port_mac_metal_inline();
 		const char *other = getenv("HALO2_PORT_MACOS_VULKAN");
 		name = (other && *other) ? other : "/opt/homebrew/lib/libMoltenVK.dylib";
-		setenv("MVK_CONFIG_SHADER_CONVERSION_FLIP_VERTEX_Y", "0", 0);
-		setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
+		setenv("MVK_CONFIG_SHADER_CONVERSION_FLIP_VERTEX_Y", "1", 0);
+		setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
 		setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 0);
-		setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "0", 0);
+		setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
 		setenv("MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM", "1", 0);
 		void *h = dlopen(name, mode);
 		if (!h)
@@ -264,14 +264,32 @@ void *port_mac_dlopen(const char *name, int mode)
 	if (name && !strncmp(name, "libav", 5))
 	{
 		const char *dot = strstr(name, ".so.");
-		if (dot)
+		size_t base_len = dot ? (size_t)(dot - name) : strlen(name);
+		const char *folder = getenv("HALO2_PORT_MACOS_LIBRARIES");
+		/* 1. Bundled Mac Catalyst dylib (Contents/Frameworks/libavcodec.61.dylib) */
+		if (dot && folder && *folder)
 		{
-			const char *folder = getenv("HALO2_PORT_MACOS_LIBRARIES");
-			snprintf(path, sizeof(path), "%s/%.*s.%s.dylib",
-				(folder && *folder) ? folder : "/opt/homebrew/lib",
-				(int)(dot - name), name, dot + 4);
+			snprintf(path, sizeof(path), "%s/%.*s.%s.dylib", folder, (int)base_len, name, dot + 4);
+			void *h = dlopen(path, mode);
+			if (h) return h;
+		}
+		/* 2. Bundled iOS / iOS Simulator dynamic framework (@rpath/libavcodec.framework/libavcodec) */
+		snprintf(path, sizeof(path), "@rpath/%.*s.framework/%.*s", (int)base_len, name, (int)base_len, name);
+		void *h = dlopen(path, mode);
+		if (h) return h;
+		if (folder && *folder)
+		{
+			snprintf(path, sizeof(path), "%s/%.*s.framework/%.*s", folder, (int)base_len, name, (int)base_len, name);
+			h = dlopen(path, mode);
+			if (h) return h;
+		}
+		/* 3. Optional local Homebrew fallback when running outside an app bundle */
+		if (dot && (!folder || !*folder))
+		{
+			snprintf(path, sizeof(path), "/opt/homebrew/lib/%.*s.%s.dylib", (int)base_len, name, dot + 4);
 			return dlopen(path, mode);
 		}
+		return NULL;
 	}
 	return dlopen(name, mode);
 }

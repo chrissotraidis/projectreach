@@ -158,6 +158,36 @@ int main(int argc, char **argv)
 		((HPHalo2ViewController *)withBack).returnToChooser();
 		check("returnToChooser callback invokes cleanly", returned);
 
+		/* Verify widescreen default (YES) and persistence */
+		check("Halo 2 defaults to 16:9 widescreen", HPHalo2WidescreenEnabled());
+		HPHalo2SetWidescreenEnabled(NO);
+		check("Halo 2 widescreen setting persists off", !HPHalo2WidescreenEnabled());
+		HPHalo2SetWidescreenEnabled(YES);
+		check("Halo 2 widescreen setting persists on", HPHalo2WidescreenEnabled());
+
+		/* Verify save backup skips transient Xbox/Vulkan caches (n, t, z, driver-code, shapes.bin) */
+		write_file([h2save stringByAppendingPathComponent:@"u/00000001/profile"], [@"save" dataUsingEncoding:NSUTF8StringEncoding]);
+		write_file([h2save stringByAppendingPathComponent:@"z/scratch.map"], [@"cache" dataUsingEncoding:NSUTF8StringEncoding]);
+		write_file([h2save stringByAppendingPathComponent:@"n/cache.bin"], [@"cache" dataUsingEncoding:NSUTF8StringEncoding]);
+		write_file([h2save stringByAppendingPathComponent:@"shapes.bin"], [@"shapes" dataUsingEncoding:NSUTF8StringEncoding]);
+		[fixture_defaults setObject:@"prior-cache-test" forKey:HPHalo2SaveRevisionKey];
+		NSError *cacheErr = nil;
+		check("Save backup succeeds with transient caches present", HPHalo2BackupSaves(&cacheErr) && !cacheErr);
+		NSArray<NSString *> *backupsAfter = [NSFileManager.defaultManager contentsOfDirectoryAtPath:
+			[h2root stringByAppendingPathComponent:@"Save Backups"] error:nil];
+		NSString *latestBackup = nil;
+		for (NSString *b in backupsAfter)
+			if ([b hasPrefix:@"prior-cache-test-"]) latestBackup = b;
+		NSString *latestPath = latestBackup ? [[h2root stringByAppendingPathComponent:@"Save Backups"] stringByAppendingPathComponent:latestBackup] : @"";
+		check("Save backup includes u/00000001/profile",
+			[NSFileManager.defaultManager fileExistsAtPath:[latestPath stringByAppendingPathComponent:@"u/00000001/profile"]]);
+		check("Save backup skips transient z/ cache",
+			![NSFileManager.defaultManager fileExistsAtPath:[latestPath stringByAppendingPathComponent:@"z"]]);
+		check("Save backup skips transient n/ cache",
+			![NSFileManager.defaultManager fileExistsAtPath:[latestPath stringByAppendingPathComponent:@"n"]]);
+		check("Save backup skips transient shapes.bin",
+			![NSFileManager.defaultManager fileExistsAtPath:[latestPath stringByAppendingPathComponent:@"shapes.bin"]]);
+
 		printf("%d checks, %d failures\n", checks, failures);
 	}
 	return failures != 0;

@@ -311,7 +311,7 @@ def build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, jo
         os.chdir(old_cwd)
 
     base = [str(LLVM22 / 'clang'), '-target', target, '-isysroot', sdk_path, *extra,
-            '-std=gnu11', '-O2', '-g', '-w', '-D_DARWIN_C_SOURCE',
+            '-std=gnu11', '-O3', '-w', '-D_DARWIN_C_SOURCE',
             '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return']
     plugin_flag = f'-fpass-plugin={host_bias_pass}'
     ported = [*base, '-DPORT_LOW_LINK', '-ffp-contract=off', '-fsigned-char',
@@ -351,7 +351,7 @@ def build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, jo
                       [*base, '-I', str(UPSTREAM / 'port/macos/sound'), '-I', str(UPSTREAM / 'port/sound')]))
     # UIKit + Metal + GameController host (Apple clang for ObjC ARC)
     objc_cmd = ['xcrun', 'clang', '-target', target, '-isysroot', sdk_path, *extra,
-                '-O2', '-g', '-fobjc-arc',
+                '-O3', '-fobjc-arc',
                 '-I', str(ROOT / 'port/halo2'), '-I', str(UPSTREAM / 'port/window'),
                 '-I', str(UPSTREAM / 'port/runtime')]
     jobs_list.append((ROOT / 'port/halo2/h2_apple_window.m', obj_dir / 'h2_apple_window.o', objc_cmd))
@@ -427,6 +427,7 @@ def build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, jo
         'jit': False,
         'guest_sha256': hashlib.sha256(elf.read_bytes()).hexdigest(),
         'engine_sha256': hashlib.sha256(lib.read_bytes()).hexdigest(),
+        'runtime_sha256': runtime_sources_hash(),
         'imports_resolved': matched,
         'imports_total': len(stand_ins),
     }
@@ -435,18 +436,67 @@ def build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, jo
     return lib
 
 
+def runtime_sources_hash():
+    h = hashlib.sha256()
+    paths = [
+        ROOT / 'config/halo2-engine.lock.json',
+        ROOT / 'scripts/halo2/build-apple.py',
+        ROOT / 'scripts/halo2/translate.py',
+    ]
+    for ext in ('*.c', '*.h', '*.m', '*.s', '*.cpp'):
+        paths.extend(sorted((ROOT / 'port/halo2').rglob(ext)))
+    for p in sorted(set(paths)):
+        if p.is_file():
+            h.update(str(p.relative_to(ROOT)).encode())
+            h.update(b'\0')
+            h.update(p.read_bytes())
+            h.update(b'\0')
+    return h.hexdigest()
+
+
+def is_cached_build_fresh(sdk_kind, out):
+    sdk_out = out / sdk_kind
+    lib = sdk_out / 'libhalopad-halo2.a'
+    elf = out / 'halo2_guest.elf'
+    manifest_path = sdk_out / 'build.json'
+    if not (lib.is_file() and elf.is_file() and manifest_path.is_file()):
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        lock = json.loads((ROOT / 'config/halo2-engine.lock.json').read_text())
+    except Exception:
+        return False
+    if manifest.get('revision') != lock.get('revision'):
+        return False
+    if manifest.get('runtime_sha256') != runtime_sources_hash():
+        return False
+    if hashlib.sha256(elf.read_bytes()).hexdigest() != manifest.get('guest_sha256'):
+        return False
+    if hashlib.sha256(lib.read_bytes()).hexdigest() != manifest.get('engine_sha256'):
+        return False
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--mac', action='store_true', help='build for Mac Catalyst')
     ap.add_argument('--simulator', action='store_true', help='build for iOS Simulator')
     ap.add_argument('--device', action='store_true', help='build for iPhoneOS device')
     ap.add_argument('--reuse-guest', action='store_true', help='reuse already linked halo2_guest.elf')
+    ap.add_argument('--force', action='store_true', help='rebuild even if cached archive matches current sources')
     ap.add_argument('--jobs', type=int, default=6)
     args = ap.parse_args()
 
     sdk_kind = 'maccatalyst' if args.mac else 'iphoneos' if args.device else 'iphonesimulator'
     out = WORK / 'out'
     out.mkdir(parents=True, exist_ok=True)
+    if not args.force and is_cached_build_fresh(sdk_kind, out):
+        lib = out / sdk_kind / 'libhalopad-halo2.a'
+        print(f'==> reusing up-to-date {lib.relative_to(ROOT)} ({lib.stat().st_size // (1024 * 1024)} MiB)')
+        return
+    if not (UPSTREAM / 'port/probe.py').is_file():
+        print('==> fetching pinned halo2-decompiled source')
+        run(['sh', str(ROOT / 'scripts/halo2/fetch-source.sh')], cwd=ROOT)
     reserve_pass, host_bias_pass = build_passes(WORK / 'pass')
     elf = out / 'halo2_guest.elf'
     stand_ins_txt = out / 'stand_ins.txt'

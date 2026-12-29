@@ -34,7 +34,23 @@ static unsigned next_block;
 static unsigned width;
 static unsigned latency;
 static int running;
+static int host_paused;
 static FILE *capture_file;
+
+void h2_audio_set_paused(int paused)
+{
+	pthread_mutex_lock(&lock);
+	host_paused = paused ? 1 : 0;
+	AudioQueueRef q = queue;
+	int was_running = running;
+	pthread_mutex_unlock(&lock);
+	if (!q)
+		return;
+	if (paused)
+		AudioQueuePause(q);
+	else if (was_running)
+		AudioQueueStart(q, NULL);
+}
 
 static void done(void *unused, AudioQueueRef from, AudioQueueBufferRef buffer)
 {

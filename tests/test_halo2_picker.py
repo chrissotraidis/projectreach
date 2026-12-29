@@ -27,13 +27,14 @@ class Halo2PickerTests(unittest.TestCase):
                 '-I', '/opt/homebrew/include',
                 str(ROOT / 'tests/halo2_launch_paths_test.m'),
                 '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'UIKit',
-                '-framework', 'UniformTypeIdentifiers', '-framework', 'GameController',
+                '-framework', 'AVFoundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'GameController',
                 '-framework', 'Security',
                 '-Wl,-U,_h2_ios_make_view', '-Wl,-U,_h2_ios_view_resized', '-Wl,-U,_h2_ios_start',
                 '-Wl,-U,_h2_ios_frames_presented', '-Wl,-U,_h2_ios_controller_connected',
                 '-Wl,-U,_h2_ios_set_touch_state', '-Wl,-U,_h2_ios_clear_touch_state',
                 '-Wl,-U,_h2_ios_add_look', '-Wl,-U,_h2_ios_key_event', '-Wl,-U,_h2_ios_mouse_button',
-                '-Wl,-U,_h2_ios_mouse_wheel', '-Wl,-U,_h2_ios_set_backgrounded', '-Wl,-U,_h2_log_sink',
+                '-Wl,-U,_h2_ios_mouse_wheel', '-Wl,-U,_h2_ios_set_backgrounded',
+                '-Wl,-U,_h2_ios_set_widescreen', '-Wl,-U,_h2_ios_set_fill_screen', '-Wl,-U,_h2_log_sink',
                 '-o', str(exe),
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)

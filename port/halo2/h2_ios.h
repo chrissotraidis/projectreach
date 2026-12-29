@@ -46,6 +46,8 @@ void h2_ios_key_event(uint32_t hid_usage, int pressed) __attribute__((weak));
 void h2_ios_mouse_button(int button, int pressed) __attribute__((weak));
 void h2_ios_mouse_wheel(int delta) __attribute__((weak));
 void h2_ios_set_backgrounded(int backgrounded) __attribute__((weak));
+void h2_ios_set_widescreen(int enabled) __attribute__((weak));
+void h2_ios_set_fill_screen(int fill) __attribute__((weak));
 
 extern void (*h2_log_sink)(const char *line) __attribute__((weak));
 

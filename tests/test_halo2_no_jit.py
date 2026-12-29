@@ -68,6 +68,30 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             t.instruction(0x20000018, 'mov', 'x28, x0')
 
+    def test_bundled_ffmpeg_has_no_jit_or_homebrew_deps(self):
+        import subprocess
+        ff_root = ROOT / 'ref/halo2-build/ffmpeg/out'
+        checked = 0
+        for sdk, rels in (
+            ('maccatalyst', ('libavcodec.61.dylib', 'libavutil.59.dylib')),
+            ('iphonesimulator', ('libavcodec.framework/libavcodec', 'libavutil.framework/libavutil')),
+            ('iphoneos', ('libavcodec.framework/libavcodec', 'libavutil.framework/libavutil')),
+        ):
+            for rel in rels:
+                path = ff_root / sdk / rel
+                if not path.is_file():
+                    continue
+                checked += 1
+                deps = subprocess.check_output(['otool', '-L', str(path)], text=True)
+                self.assertNotIn('/opt/homebrew', deps, f'{path} links Homebrew')
+                self.assertNotIn('/film-decoder', deps, f'{path} leaks build prefix')
+                syms = subprocess.check_output(['nm', '-u', str(path)], text=True)
+                self.assertNotIn('sys_icache_invalidate', syms)
+                self.assertNotIn('_mprotect', syms)
+                self.assertNotIn('_execv', syms)
+        if ff_root.is_dir():
+            self.assertGreater(checked, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

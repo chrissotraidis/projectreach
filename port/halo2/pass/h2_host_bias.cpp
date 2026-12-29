@@ -16,6 +16,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/NoFolder.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -319,10 +320,15 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
 
     /* Rewrite an indirect call so that if its target pointer lies in either
        [least_address, 4 GiB) or [h2_guest_base + least_address, h2_guest_base + 4 GiB),
-       we resolve the translated guest function via h2_dispatch_lookup and run it with x28 = h2_guest_base. */
+       we resolve the translated guest function via h2_dispatch_lookup and run it with x28 = h2_guest_base.
+       Fast path (host function pointers like Vulkan vkCmd*, FFmpeg, CoreAudio): single range check +
+       direct call with zero _h2_dispatch_lookup call and zero x28 save/restore overhead. */
     static void rewrite_indirect_call(Module &m, CallBase &call, Value *base) {
-        IRBuilder<NoFolder> b(&call);
-        Value *orig = call.getCalledOperand();
+        auto *ci = dyn_cast<CallInst>(&call);
+        if (!ci)
+            return;
+        IRBuilder<NoFolder> b(ci);
+        Value *orig = ci->getCalledOperand();
         Value *as_int = b.CreatePtrToInt(orig, b.getInt64Ty());
         Value *is_low_guest = b.CreateICmpULT(b.CreateSub(as_int, b.getInt64(least_address)),
                                               b.getInt64(0x100000000ULL - least_address));
@@ -333,26 +339,48 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                             b.getInt64(0x100000000ULL - least_address)));
         Value *is_guest = b.CreateOr(is_low_guest, is_biased_guest);
 
-        /* Look up translated PC only when address is in guest range; otherwise keep orig. */
-        Value *guest32 = b.CreateTrunc(as_int, b.getInt32Ty());
-        FunctionCallee lookup = get_dispatch_lookup(m);
-        /* Fast select: pass 0 when not guest; h2_dispatch_lookup(0) returns NULL quickly. */
-        Value *arg = b.CreateSelect(is_guest, guest32, b.getInt32(0));
-        Value *translated = b.CreateCall(lookup, {arg});
-        Value *target = b.CreateSelect(is_guest, translated, orig);
-        call.setCalledOperand(target);
+        /* Split block: cold guest branch resolves via _h2_dispatch_lookup + switches x28;
+           hot host branch executes the original CallInst directly without touching x28. */
+        BasicBlock *orig_bb = ci->getParent();
+        BasicBlock *cont_bb = orig_bb->splitBasicBlock(ci->getIterator(), "icall.cont");
+        /* Move ci out of cont_bb so host_bb and guest_bb each hold their own call. */
+        BasicBlock *host_bb = BasicBlock::Create(m.getContext(), "icall.host", orig_bb->getParent(), cont_bb);
+        BasicBlock *guest_bb = BasicBlock::Create(m.getContext(), "icall.guest", orig_bb->getParent(), cont_bb);
 
-        /* Ensure x28 holds h2_guest_base across the call (restoring caller's x28 after).
-           Since this function has +reserve-x28, LLVM never allocates x28 for local values. */
-        FunctionType *read_x28_ty = FunctionType::get(b.getInt64Ty(), false);
-        FunctionType *write_x28_ty = FunctionType::get(b.getVoidTy(), {b.getInt64Ty()}, false);
-        Value *saved_x28 = b.CreateCall(read_x28_ty, InlineAsm::get(read_x28_ty, "mov $0, x28", "=r", true));
-        Value *next_x28 = b.CreateSelect(is_guest, base, saved_x28);
-        b.CreateCall(write_x28_ty, InlineAsm::get(write_x28_ty, "mov x28, $0", "r", true), {next_x28});
+        /* Replace unconditional terminator at end of orig_bb with conditional branch. */
+        orig_bb->getTerminator()->eraseFromParent();
+        IRBuilder<NoFolder> br_b(orig_bb);
+        BranchInst *br = br_b.CreateCondBr(is_guest, guest_bb, host_bb);
+        /* Hint LLVM that host calls (Vulkan/FFmpeg/CoreAudio) are overwhelmingly hot. */
+        MDBuilder mdb(m.getContext());
+        br->setMetadata(LLVMContext::MD_prof, mdb.createBranchWeights(1, 1000));
 
-        if (auto next = call.getInsertionPointAfterDef()) {
-            IRBuilder<NoFolder> after(call.getParent(), *next);
-            after.CreateCall(write_x28_ty, InlineAsm::get(write_x28_ty, "mov x28, $0", "r", true), {saved_x28});
+        /* Clone call for cold guest branch before moving original into host_bb. */
+        auto *guest_call = cast<CallInst>(ci->clone());
+        ci->moveBefore(*host_bb, host_bb->end());
+        IRBuilder<NoFolder> host_b(host_bb);
+        host_b.CreateBr(cont_bb);
+
+        /* Cold guest path: lookup translated target, switch x28 to h2_guest_base, call, restore x28. */
+        IRBuilder<NoFolder> gb(guest_bb);
+        Value *guest32 = gb.CreateTrunc(as_int, gb.getInt32Ty());
+        Value *translated = gb.CreateCall(get_dispatch_lookup(m), {guest32});
+        guest_call->setCalledOperand(translated);
+        FunctionType *read_x28_ty = FunctionType::get(gb.getInt64Ty(), false);
+        FunctionType *write_x28_ty = FunctionType::get(gb.getVoidTy(), {gb.getInt64Ty()}, false);
+        Value *saved_x28 = gb.CreateCall(read_x28_ty, InlineAsm::get(read_x28_ty, "mov $0, x28", "=r", true));
+        gb.CreateCall(write_x28_ty, InlineAsm::get(write_x28_ty, "mov x28, $0", "r", true), {base});
+        gb.Insert(guest_call);
+        gb.CreateCall(write_x28_ty, InlineAsm::get(write_x28_ty, "mov x28, $0", "r", true), {saved_x28});
+        gb.CreateBr(cont_bb);
+
+        /* Merge return value with a PHI node if the call returns a non-void value. */
+        if (!ci->getType()->isVoidTy()) {
+            IRBuilder<NoFolder> phi_b(cont_bb, cont_bb->begin());
+            PHINode *phi = phi_b.CreatePHI(ci->getType(), 2, "icall.res");
+            ci->replaceAllUsesWith(phi);
+            phi->addIncoming(ci, host_bb);
+            phi->addIncoming(guest_call, guest_bb);
         }
     }
 

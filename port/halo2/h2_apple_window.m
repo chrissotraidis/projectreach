@@ -56,13 +56,20 @@ static CAMetalLayer *g_layer;
 static id<MTLDevice> g_device;
 static id<MTLCommandQueue> g_queue;
 static id<MTLRenderPipelineState> g_pipeline;
-static id<MTLTexture> g_texture;
+#define H2_TEX_RING 3
+static id<MTLTexture> g_textures[H2_TEX_RING];
+static unsigned g_tex_slot;
 static unsigned g_tex_w, g_tex_h;
 static pthread_mutex_t g_metal_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_frames_presented;
 static atomic_int g_backgrounded;
+static atomic_int g_widescreen = 1;
+static atomic_int g_fill_screen = 0;
 static atomic_uint g_view_w = 1280;
 static atomic_uint g_view_h = 720;
+static pthread_mutex_t g_bg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_bg_cond = PTHREAD_COND_INITIALIZER;
+extern void h2_audio_set_paused(int paused) __attribute__((weak));
 
 static NSString *const kBlitShader = @
 "#include <metal_stdlib>\n"
@@ -95,6 +102,10 @@ static int metal_setup(void)
 		g_layer.device = g_device;
 		g_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
 		g_layer.framebufferOnly = YES;
+		g_layer.maximumDrawableCount = 3;
+#if TARGET_OS_MACCATALYST
+		g_layer.displaySyncEnabled = NO;
+#endif
 	}
 	g_queue = [g_device newCommandQueue];
 	NSError *err = nil;
@@ -194,8 +205,27 @@ int h2_ios_frames_presented(void)
 
 void h2_ios_set_backgrounded(int backgrounded)
 {
-	atomic_store(&g_backgrounded, backgrounded ? 1 : 0);
-	port_gamepad_away(backgrounded ? 0xfu : 0u);
+	int bg = backgrounded ? 1 : 0;
+	atomic_store(&g_backgrounded, bg);
+	port_gamepad_away(bg ? 0xfu : 0u);
+	if (h2_audio_set_paused)
+		h2_audio_set_paused(bg);
+	if (!bg)
+	{
+		pthread_mutex_lock(&g_bg_lock);
+		pthread_cond_broadcast(&g_bg_cond);
+		pthread_mutex_unlock(&g_bg_lock);
+	}
+}
+
+void h2_ios_set_widescreen(int enabled)
+{
+	atomic_store(&g_widescreen, enabled ? 1 : 0);
+}
+
+void h2_ios_set_fill_screen(int fill)
+{
+	atomic_store(&g_fill_screen, fill ? 1 : 0);
 }
 
 /* ---- Input queue (UIKit/GameController/HPOverlay -> Halo 2 game thread) ---- */
@@ -414,16 +444,21 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 			pthread_mutex_unlock(&g_metal_lock);
 			return 0;
 		}
-		if (!g_texture || g_tex_w != width || g_tex_h != height)
+		if (!g_textures[0] || g_tex_w != width || g_tex_h != height)
 		{
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
 				width:width height:height mipmapped:NO];
 			td.usage = MTLTextureUsageShaderRead;
-			g_texture = [g_device newTextureWithDescriptor:td];
+			td.storageMode = MTLStorageModeShared;
+			for (unsigned i = 0; i < H2_TEX_RING; i++)
+				g_textures[i] = [g_device newTextureWithDescriptor:td];
 			g_tex_w = width;
 			g_tex_h = height;
+			g_tex_slot = 0;
 		}
-		[g_texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels bytesPerRow:pitch];
+		id<MTLTexture> tex = g_textures[g_tex_slot];
+		g_tex_slot = (g_tex_slot + 1) % H2_TEX_RING;
+		[tex replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels bytesPerRow:pitch];
 		id<CAMetalDrawable> drawable = [g_layer nextDrawable];
 		if (!drawable)
 		{
@@ -433,7 +468,19 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 		unsigned dw = (unsigned)drawable.texture.width;
 		unsigned dh = (unsigned)drawable.texture.height;
 		struct port_window_picture fit = { 0 };
-		port_window_fit(width, height, dw, dh, &fit);
+		if (atomic_load(&g_fill_screen))
+		{
+			fit.area_width = dw;
+			fit.area_height = dh;
+			fit.x = 0;
+			fit.y = 0;
+			fit.width = dw;
+			fit.height = dh;
+		}
+		else
+		{
+			port_window_fit(width, height, dw, dh, &fit);
+		}
 		if (picture) *picture = fit;
 
 		float rx = -1.0f + 2.0f * (float)fit.x / (float)dw;
@@ -452,7 +499,7 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 		id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
 		[enc setRenderPipelineState:g_pipeline];
 		[enc setVertexBytes:rect length:sizeof(rect) atIndex:0];
-		[enc setFragmentTexture:g_texture atIndex:0];
+		[enc setFragmentTexture:tex atIndex:0];
 		[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 		[enc endEncoding];
 		[cb presentDrawable:drawable];
@@ -464,6 +511,15 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 
 static void apple_pump(void)
 {
+	/* Park the game thread cleanly while backgrounded on iOS/iPadOS: drops CPU to ~0%
+	   and guarantees zero background Metal/Vulkan GPU submissions. */
+	if (atomic_load(&g_backgrounded))
+	{
+		pthread_mutex_lock(&g_bg_lock);
+		while (atomic_load(&g_backgrounded))
+			pthread_cond_wait(&g_bg_cond, &g_bg_lock);
+		pthread_mutex_unlock(&g_bg_lock);
+	}
 	publish_apple_pad_port0();
 	for (int n = 0; n < 256; n++)
 	{
@@ -556,6 +612,7 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	setenv("HALO2_PORT_XBE", xbe_path, 1);
 	setenv("HALO2_PORT_ROOT", save_dir, 1);
 	setenv("HALO2_PORT_GRAPHICS", "vulkan", 0);
+	setenv("HALO2_PORT_WIDESCREEN", atomic_load(&g_widescreen) ? "1" : "0", 0);
 	setenv("HALO2_PORT_SOUND_OUTPUT", "auto", 0);
 	setenv("HALO2_PORT_WINDOW_PLAYER", "first", 0);
 	setenv("HALO2_PORT_WINDOW", "1", 0);
@@ -564,9 +621,12 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	setenv("MVK_CONFIG_SHADER_CONVERSION_FLIP_VERTEX_Y", "1", 0);
 	setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
 	setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
-	/* Prefer bundled libMoltenVK.dylib (Mac Catalyst) or MoltenVK.framework (iOS). */
-	NSString *bundledVk = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
-	NSString *bundledFw = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];
+	/* Prefer bundled Frameworks (MoltenVK + minimal LGPL libavcodec/libavutil for Bink & WMA). */
+	NSString *frameworksDir = NSBundle.mainBundle.privateFrameworksPath;
+	if (frameworksDir.length)
+		setenv("HALO2_PORT_MACOS_LIBRARIES", frameworksDir.fileSystemRepresentation, 0);
+	NSString *bundledVk = [frameworksDir stringByAppendingPathComponent:@"libMoltenVK.dylib"];
+	NSString *bundledFw = [frameworksDir stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];
 	if ([NSFileManager.defaultManager fileExistsAtPath:bundledVk])
 		setenv("HALO2_PORT_MACOS_VULKAN", bundledVk.fileSystemRepresentation, 0);
 	else if ([NSFileManager.defaultManager fileExistsAtPath:bundledFw])
@@ -595,7 +655,9 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	/* Place the main game thread's pthread stack inside h2_guest_base (0x70000000, 8 MiB)
-	   so stack pointers survive 32-bit guest truncation for all ctors and port_low_main. */
+	   so stack pointers survive 32-bit guest truncation for all ctors and port_low_main.
+	   Pin to QOS_CLASS_USER_INTERACTIVE so Apple Silicon schedules Halo 2 on P-cores. */
+	pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
 	pthread_attr_setstack(&attr, (void *)(h2_guest_base | 0x70000000u), 0x00800000u);
 	int rc = pthread_create(&tid, &attr, h2_game_thread, args);
 	pthread_attr_destroy(&attr);

@@ -62,6 +62,14 @@ class Halo2PinTests(unittest.TestCase):
                                  'ref/halo2-decompiled/README.md'])
         self.assertEqual(result.returncode, 0)
 
+    def test_ffmpeg_lock_is_strictly_lgpl_with_four_decoders(self):
+        ff_lock = ROOT / 'config/halo2-ffmpeg.lock.json'
+        data = json.loads(ff_lock.read_text())
+        self.assertEqual(data['name'], 'ffmpeg')
+        self.assertEqual(data['license'], 'LGPL-2.1-or-later')
+        self.assertEqual(len(data['sha256']), 64)
+        self.assertEqual(data['decoders'], ['bink', 'binkaudio_dct', 'binkaudio_rdft', 'wmav2'])
+
 
 if __name__ == '__main__':
     unittest.main()

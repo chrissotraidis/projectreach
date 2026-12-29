@@ -5,6 +5,7 @@
  */
 #import "HaloPadHalo2.h"
 #import "HaloPadOverlay.h"
+#import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <GameController/GameController.h>
 #include <stdatomic.h>
@@ -14,6 +15,24 @@
 #include "../runtime/halopad_log.h"
 
 static NSString *const HPHalo2SaveRevisionKey = @"HaloPadHalo2SaveRevision";
+static NSString *const HPHalo2WidescreenKey = @"HaloPad.halo2Widescreen";
+static NSString *const HPHalo2FillScreenKey = @"HaloPad.halo2FillScreen";
+
+BOOL HPHalo2WidescreenEnabled(void)
+{
+	id v = [NSUserDefaults.standardUserDefaults objectForKey:HPHalo2WidescreenKey];
+	return v ? [v boolValue] : YES; /* Default to true 16:9 widescreen on modern Apple displays. */
+}
+
+void HPHalo2SetWidescreenEnabled(BOOL enabled)
+{
+	[NSUserDefaults.standardUserDefaults setBool:enabled forKey:HPHalo2WidescreenKey];
+}
+
+static BOOL HPHalo2FillScreenEnabled(void)
+{
+	return [NSUserDefaults.standardUserDefaults boolForKey:HPHalo2FillScreenKey];
+}
 
 #if TARGET_OS_MACCATALYST
 static __weak UIViewController *h2_pointer_owner;
@@ -137,11 +156,28 @@ BOOL HPHalo2BackupSaves(NSError **error)
 		return NO;
 	if (contents.count)
 	{
-		NSString *backupRoot = [HPHalo2Root() stringByAppendingPathComponent:@"Save Backups"];
-		NSString *name = [NSString stringWithFormat:@"%@-%.0f", previous ?: @"unversioned", NSDate.date.timeIntervalSince1970];
-		if (![files createDirectoryAtPath:backupRoot withIntermediateDirectories:YES attributes:nil error:error] ||
-			![files copyItemAtPath:saves toPath:[backupRoot stringByAppendingPathComponent:name] error:error])
-			return NO;
+		/* Skip regeneratable Xbox scratch caches (n, t, z) and Vulkan shader caches
+		   (driver-code, driver-code.bin, shapes.bin) so backups stay ~4-8 MB instead of >750 MB. */
+		NSSet<NSString *> *transient = [NSSet setWithObjects:@"n", @"t", @"z", @"driver-code", @"driver-code.bin", @"shapes.bin", nil];
+		NSMutableArray<NSString *> *toBackup = [NSMutableArray array];
+		for (NSString *item in contents)
+			if (![transient containsObject:item])
+				[toBackup addObject:item];
+		if (toBackup.count)
+		{
+			NSString *backupRoot = [HPHalo2Root() stringByAppendingPathComponent:@"Save Backups"];
+			NSString *name = [NSString stringWithFormat:@"%@-%.0f", previous ?: @"unversioned", NSDate.date.timeIntervalSince1970];
+			NSString *dest = [backupRoot stringByAppendingPathComponent:name];
+			if (![files createDirectoryAtPath:dest withIntermediateDirectories:YES attributes:nil error:error])
+				return NO;
+			for (NSString *item in toBackup)
+			{
+				NSString *src = [saves stringByAppendingPathComponent:item];
+				NSString *dst = [dest stringByAppendingPathComponent:item];
+				if (![files copyItemAtPath:src toPath:dst error:error])
+					return NO;
+			}
+		}
 	}
 	[NSUserDefaults.standardUserDefaults setObject:revision forKey:HPHalo2SaveRevisionKey];
 	return YES;
@@ -240,6 +276,83 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	UIButton *back_button;
 	NSTimer *fps_timer;
 	BOOL started;
+	BOOL lifecycle_registered;
+}
+
+- (void)dealloc
+{
+	[NSNotificationCenter.defaultCenter removeObserver:self];
+	[fps_timer invalidate];
+}
+
+- (void)registerLifecycleObservers
+{
+	if (lifecycle_registered)
+		return;
+	lifecycle_registered = YES;
+	NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+	[nc addObserver:self selector:@selector(appDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+	[nc addObserver:self selector:@selector(appWillEnterForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
+	[nc addObserver:self selector:@selector(appDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
+	[nc addObserver:self selector:@selector(audioInterrupted:) name:AVAudioSessionInterruptionNotification object:nil];
+}
+
+- (void)appDidEnterBackground:(NSNotification *)note
+{
+	(void)note;
+	if (!started) return;
+	[pad clearTouchInput];
+	if (h2_ios_clear_touch_state) h2_ios_clear_touch_state();
+	if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(1);
+}
+
+- (void)appWillEnterForeground:(NSNotification *)note
+{
+	(void)note;
+	if (!started) return;
+	[AVAudioSession.sharedInstance setActive:YES error:nil];
+	if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(0);
+}
+
+- (void)appDidBecomeActive:(NSNotification *)note
+{
+	(void)note;
+	if (!started) return;
+	[AVAudioSession.sharedInstance setActive:YES error:nil];
+	if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(0);
+	if (h2_ios_view_resized) h2_ios_view_resized();
+}
+
+- (void)audioInterrupted:(NSNotification *)note
+{
+	if (!started) return;
+	NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+	if (type == AVAudioSessionInterruptionTypeBegan)
+	{
+		if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(1);
+	}
+	else if (type == AVAudioSessionInterruptionTypeEnded)
+	{
+		[AVAudioSession.sharedInstance setActive:YES error:nil];
+		if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(0);
+	}
+}
+
+- (void)rebuildEngineMenu
+{
+	__weak HPHalo2ViewController *weak = self;
+	BOOL fill = HPHalo2FillScreenEnabled();
+	UIAction *fillAction = [UIAction actionWithTitle:@"Fill Screen"
+		image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"]
+		identifier:nil handler:^(__kindof UIAction *action) {
+			(void)action;
+			BOOL next = !HPHalo2FillScreenEnabled();
+			[NSUserDefaults.standardUserDefaults setBool:next forKey:HPHalo2FillScreenKey];
+			if (h2_ios_set_fill_screen) h2_ios_set_fill_screen(next ? 1 : 0);
+			[weak rebuildEngineMenu];
+		}];
+	fillAction.state = fill ? UIMenuElementStateOn : UIMenuElementStateOff;
+	pad.engineMenuItems = @[ fillAction ];
 }
 
 - (void)loadView
@@ -327,6 +440,7 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 		};
 		pad.delegate = self;
 		[self configureControllerGuide];
+		[self rebuildEngineMenu];
 		[pad refreshControllerVisibility];
 		pad.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 		[self.view addSubview:pad];
@@ -339,12 +453,20 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 			last = now;
 		}];
 	}
+	[self registerLifecycleObservers];
 	[NSFileManager.defaultManager createDirectoryAtPath:HPHalo2Saves() withIntermediateDirectories:YES attributes:nil error:nil];
 	if (&h2_log_sink)
 		h2_log_sink = halo2_log_sink;
+	BOOL widescreen = HPHalo2WidescreenEnabled();
+	BOOL fill = HPHalo2FillScreenEnabled();
+	if (h2_ios_set_widescreen)
+		h2_ios_set_widescreen(widescreen ? 1 : 0);
+	if (h2_ios_set_fill_screen)
+		h2_ios_set_fill_screen(fill ? 1 : 0);
 	NSDictionary *build = HPHalo2BuildInfo();
-	HP_LOG("Halo2: starting halo2-decompiled %s, data %s, saves %s",
+	HP_LOG("Halo2: starting halo2-decompiled %s (%s), data %s, saves %s",
 		HPHalo2ReleaseLabel(build).UTF8String,
+		widescreen ? "16:9 widescreen" : "4:3 classic",
 		HPHalo2Data().fileSystemRepresentation,
 		HPHalo2Saves().fileSystemRepresentation);
 	if (!h2_ios_start)
@@ -507,14 +629,19 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	[self presentViewController:picker animated:YES completion:nil];
 }
 
+struct h2_import_progress_ctx {
+	__unsafe_unretained UIProgressView *bar;
+	int last_percent;
+};
+
 static void h2_import_progress_update(double fraction, void *context)
 {
-	static int last = -1;
+	struct h2_import_progress_ctx *ctx = (struct h2_import_progress_ctx *)context;
 	int percent = (int)(fraction * 100);
-	UIProgressView *progress = (__bridge UIProgressView *)context;
-	if (percent == last)
+	if (!ctx || percent == ctx->last_percent)
 		return;
-	last = percent;
+	ctx->last_percent = percent;
+	UIProgressView *progress = ctx->bar;
 	dispatch_async(dispatch_get_main_queue(), ^{ progress.progress = (float)fraction; });
 }
 
@@ -539,9 +666,10 @@ static void h2_import_progress_update(double fraction, void *context)
 	import_status.text = @"Verifying and copying Halo 2 files from your disc…";
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 		char build[64], error[512];
+		struct h2_import_progress_ctx pctx = { .bar = progress, .last_percent = -1 };
 		BOOL access = [url startAccessingSecurityScopedResource];
 		int result = h2_extract_disc(url.fileSystemRepresentation, destination.fileSystemRepresentation,
-			h2_import_progress_update, (__bridge void *)progress, build, sizeof(build), error, sizeof(error));
+			h2_import_progress_update, &pctx, build, sizeof(build), error, sizeof(error));
 		NSString *message = @(error), *maps_build = @(build);
 		if (access)
 			[url stopAccessingSecurityScopedResource];
@@ -562,6 +690,12 @@ static void h2_import_progress_update(double fraction, void *context)
 
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+	return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+		? UIInterfaceOrientationMaskAll
+		: UIInterfaceOrientationMaskLandscape;
+}
 
 #if TARGET_OS_MACCATALYST
 - (BOOL)canBecomeFirstResponder { return YES; }

@@ -20,15 +20,19 @@
 HaloPad brings touch controls, controller support, keyboard and mouse, and the
 PC community's Custom Edition servers to Halo. Play with your own copy of the game.
 
-HaloPad (the codebase is Project Reach) plays two editions. The Xbox edition runs
-[OpenCE](https://github.com/OpenCommunityEdition/OpenCE), the port of the Xbox
-decompilation, built for Apple devices and drawn with Metal through
-[ANGLE](https://chromium.googlesource.com/angle/angle). The optional PC edition
+HaloPad (the codebase is Project Reach) plays three editions. The Halo: Combat Evolved
+Xbox edition runs [OpenCE](https://github.com/OpenCommunityEdition/OpenCE), the port of
+the Xbox decompilation, built for Apple devices and drawn with Metal through
+[ANGLE](https://chromium.googlesource.com/angle/angle). The experimental **Halo 2** Xbox
+edition runs [halo2-decompiled](https://github.com/kirklandsig/halo2-decompiled) (pinned
+commit, zero-JIT ahead-of-time ARM64 translation, Metal via [MoltenVK](https://github.com/KhronosGroup/MoltenVK),
+and minimal LGPL FFmpeg for Bink intro films and WMA music). The optional PC edition
 translates your own Halo Custom Edition 1.10 from x86 to native ARM64 ahead of time
 with [SR](https://github.com/M-HT/SR), and HaloPad supplies the Windows services it
 expects, including Direct3D 9 rendered through Metal. Nothing is compiled on the
-device, so neither edition needs JIT. The touch overlay and ⋯ menu are adapted from
-[SunPad](https://github.com/chrissotraidis/sunpad). See [full credits](docs/CREDITS.md).
+device, so none of the editions need JIT. The touch overlay and ⋯ menu are adapted from
+[SunPad](https://github.com/chrissotraidis/sunpad). See [full credits](docs/CREDITS.md)
+and [Halo 2 licensing & architecture notes](docs/HALO2-LICENSING.md).
 
 > [!IMPORTANT]
 > **HaloPad does not include Halo, and there is no app to download.** You bring your own copy of

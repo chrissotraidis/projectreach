@@ -10,4 +10,6 @@ NSString *HPHalo2SaveIdentity(NSDictionary *build);
 BOOL HPHalo2BackupSaves(NSError **error);
 NSString *HPHalo2ReleaseLabel(NSDictionary *build);
 NSString *HPHalo2AboutSummary(void);
+BOOL HPHalo2WidescreenEnabled(void);
+void HPHalo2SetWidescreenEnabled(BOOL enabled);
 UIViewController *HPHalo2ViewControllerMake(void (^returnToChooser)(void));
