@@ -163,7 +163,7 @@ def xbox_parts(target):
                    '-I', str(ROOT / 'port' / 'halo2'), *halo2_weak]
     halo2_lib = ROOT / 'ref' / 'halo2-build' / 'out' / sdk / 'libhalopad-halo2.a'
     if halo2_lib.is_file():
-        halo2_shell += [halo2_lib, '-framework', 'Metal', '-framework', 'QuartzCore',
+        halo2_shell += ['-Wl,-force_load', halo2_lib, '-framework', 'Metal', '-framework', 'QuartzCore',
                         '-framework', 'AudioToolbox', '-framework', 'CoreFoundation',
                         '-Wl,-U,_port_host_fopen', '-Wl,-U,_port_startup_values_missing',
                         '-Wl,-U,_sound_game_update_waiting']

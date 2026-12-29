@@ -11,6 +11,7 @@
   - Keeps Halo 2 saves isolated in `Documents/Halo 2/save` and automatically backs them up to `Documents/Halo 2/Save Backups/` before any engine pin update.
   - Powered by [`kirklandsig/halo2-decompiled`](https://github.com/kirklandsig/halo2-decompiled) (GPL-3.0-or-later, pinned in `config/halo2-engine.lock.json`) compiled ahead of time to native Apple ARM64 with **zero JIT** (`HALO2_PORT_VERTEX_CODE=0`, zero runtime `PROT_EXEC` code loading) and rendered via **MoltenVK** (Apache-2.0) on Metal.
   - Shares HaloPad's touch overlay (`HPOverlay`), `GCController` support, Mac Catalyst keyboard/mouse (`GCMouse`, F12 pointer lock), and `⋯` menu (**Switch Edition**, **About**, **Diagnostics**).
+  - CoreAudio sound effects and voices work out of the box. Bink intro films and WMA music tracks require FFmpeg (`libavcodec`), which is intentionally left unbundled pending licensing review (`docs/HALO2-LICENSING.md`); without it, films and WMA music are skipped cleanly without affecting gameplay.
 
 ## Unchanged Editions
 
@@ -18,5 +19,5 @@
 
 ## Open Decisions Before Publishing
 
-- Review GPL-3.0-or-later vs. MIT licensing implications, MoltenVK (Apache-2.0), and optional FFmpeg Bink film decoding in [docs/HALO2-LICENSING.md](HALO2-LICENSING.md).
-- Confirm runtime validation across Apple silicon Mac (`H2`, `H5`–`H8`), iPad & iPhone Simulators (`H9`–`H10`), and any physical device sign-off.
+- Review GPL-3.0-or-later vs. MIT licensing implications, MoltenVK (Apache-2.0), and optional FFmpeg (`libavcodec` for Bink films + WMA music) in [docs/HALO2-LICENSING.md](HALO2-LICENSING.md).
+- Confirm physical iPad/iPhone device sign-off (Mac Catalyst and iPad/iPhone Simulators are verified end-to-end with Chris's retail disc).

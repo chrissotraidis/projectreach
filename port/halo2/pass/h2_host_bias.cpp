@@ -107,6 +107,15 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                         cu->set(materialized);
                     }
                 }
+            } else if (auto *ca = dyn_cast<Constant>(usr)) {
+                /* GlobalVariable initializer / ConstantAggregate (e.g. port/library/startup.c fields[]):
+                   store the 32-bit guest address directly; h2_host_bias adds h2_guest_base on every
+                   access/memcpy at runtime. */
+                (void)ca;
+                Constant *raw_guest = ConstantExpr::getIntToPtr(
+                    ConstantInt::get(Type::getInt64Ty(m.getContext()), guest_addr), g.getType());
+                g.replaceAllUsesWith(raw_guest);
+                break;
             }
         }
     }
@@ -223,6 +232,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                     appendToGlobalCtors(m, copy, 200);
                 }
                 redirect_global_to_guest(m, *g, at, base_global);
+                g->removeDeadConstantUsers();
                 if (g->use_empty())
                     g->eraseFromParent();
             }
@@ -257,8 +267,20 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             uint64_t guest_addr = 0;
             if (lookup(g, guest_addr)) {
                 redirect_global_to_guest(m, g, guest_addr, base_global);
+                g.removeDeadConstantUsers();
                 if (g.use_empty())
                     g.eraseFromParent();
+            }
+        }
+        for (Function &fn : make_early_inc_range(m)) {
+            if (fn.isDeclaration() || !fn.hasWeakLinkage())
+                continue;
+            uint64_t guest_addr = 0;
+            if (lookup(fn, guest_addr)) {
+                redirect_global_to_guest(m, fn, guest_addr, base_global);
+                fn.removeDeadConstantUsers();
+                if (fn.use_empty())
+                    fn.eraseFromParent();
             }
         }
     }
@@ -295,14 +317,21 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         }
     }
 
-    /* Rewrite an indirect call so that if its target pointer lies in [least_address, 4 GiB),
+    /* Rewrite an indirect call so that if its target pointer lies in either
+       [least_address, 4 GiB) or [h2_guest_base + least_address, h2_guest_base + 4 GiB),
        we resolve the translated guest function via h2_dispatch_lookup and run it with x28 = h2_guest_base. */
     static void rewrite_indirect_call(Module &m, CallBase &call, Value *base) {
         IRBuilder<NoFolder> b(&call);
         Value *orig = call.getCalledOperand();
         Value *as_int = b.CreatePtrToInt(orig, b.getInt64Ty());
-        Value *is_guest = b.CreateICmpULT(b.CreateSub(as_int, b.getInt64(least_address)),
-                                          b.getInt64(0x100000000ULL - least_address));
+        Value *is_low_guest = b.CreateICmpULT(b.CreateSub(as_int, b.getInt64(least_address)),
+                                              b.getInt64(0x100000000ULL - least_address));
+        Value *in_window = b.CreateSub(as_int, base);
+        Value *is_biased_guest = b.CreateAnd(
+            b.CreateICmpNE(base, b.getInt64(0)),
+            b.CreateICmpULT(b.CreateSub(in_window, b.getInt64(least_address)),
+                            b.getInt64(0x100000000ULL - least_address)));
+        Value *is_guest = b.CreateOr(is_low_guest, is_biased_guest);
 
         /* Look up translated PC only when address is in guest range; otherwise keep orig. */
         Value *guest32 = b.CreateTrunc(as_int, b.getInt32Ty());
@@ -371,6 +400,13 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                     access(moved, mem->getArgOperandUse(0));
                     if (isa<MemTransferInst>(mem))
                         access(moved, mem->getArgOperandUse(1));
+                } else if (auto *icmp = dyn_cast<ICmpInst>(&at)) {
+                    if (icmp->isEquality() && is_default_pointer(icmp->getOperand(0)) &&
+                        !isa<ConstantPointerNull>(icmp->getOperand(0)) &&
+                        !isa<ConstantPointerNull>(icmp->getOperand(1))) {
+                        operand(at, base, icmp->getOperandUse(0), least_address);
+                        operand(at, base, icmp->getOperandUse(1), least_address);
+                    }
                 } else if (auto *call = dyn_cast<CallBase>(&at)) {
                     if (call->isInlineAsm() || isa<IntrinsicInst>(call))
                         continue;

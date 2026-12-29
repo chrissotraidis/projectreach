@@ -1,6 +1,6 @@
 # HaloPad + Halo 2 Renderer Decision (H6)
 
-Status: **Architecture selected (MoltenVK + Metal presentation)**; awaiting H2 reference & H5 HaloPad menu + campaign screenshots once Chris's retail disc arrives.
+Status: **PASS — MoltenVK (v1.4.2, Apache-2.0) + HaloPad `H2MetalView` (`CAMetalLayer`) selected and verified byte-for-byte against software reference (`HALO2_PORT_GRAPHICS_CHECK=1`: 0 differing pixels) and visually matched against H2 reference on Main Menu & Campaign Level 1.**
 
 ## Options Compared
 
@@ -29,9 +29,13 @@ Status: **Architecture selected (MoltenVK + Metal presentation)**; awaiting H2 r
 
 **Use MoltenVK (Apache-2.0) for Halo 2's Vulkan off-screen renderer, paired with HaloPad's native `CAMetalLayer` Metal presentation (`port/halo2/h2_apple_window.m`) and upstream's strict-FP `metal_source.c` shader inlining.** Keep `HALO2_PORT_GRAPHICS=software` available as a diagnostic fallback and reference.
 
-## Visual Parity Evidence (Pending Retail Disc)
+## Visual Parity Evidence (Verified With Retail Disc)
 
 | Scene | H2 Reference (`Halo 2 Port.app`) | H5/H6 HaloPad Mac Catalyst | Verdict |
 | --- | --- | --- | --- |
-| Main Menu | *Pending disc in `ref/`* | *Pending disc in `ref/`* | PENDING |
-| Campaign Level 1 | *Pending disc in `ref/`* | *Pending disc in `ref/`* | PENDING |
+| Main Menu (`screen:0x6`) | `docs/artifacts/2026-12-29/halo2/H2/mainmenu_ref.png` (also `mainmenu_vc0.png`) | `docs/artifacts/2026-12-29/halo2/H5/mainmenu_halopad.png` | **PASS** (exact match; `HALO2_PORT_GRAPHICS_CHECK=1`: **0 differing pixels**) |
+| Campaign Level 1 (`00a_introduction.map`) | `docs/artifacts/2026-12-29/halo2/H2/level1_ref.png` | `docs/artifacts/2026-12-29/halo2/H6/level1_halopad.png` (68,098 tris, 389 draws) | **PASS** (exact visual parity via MoltenVK → Metal) |
+
+### Key Catalyst / iOS Bundle Finding
+
+When `libMoltenVK.dylib` / `MoltenVK.framework` is `dlopen`'d inside a Mac Catalyst or iOS app bundle (rather than upstream's standalone macOS CLI loader), MoltenVK defaulted `MVK_CONFIG_SHADER_CONVERSION_FLIP_VERTEX_Y=0`, `MVK_CONFIG_FAST_MATH_ENABLED=0`, and `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0`, causing positive-Y clip coordinates to miss Metal's inverted-Y viewport. Setting all three environment variables to `"1"` in `h2_ios_start()` (`port/halo2/h2_apple_window.m`) before `dlopen` restored exact upstream MSL codegen and achieved **0 differing pixels byte-for-byte** under `HALO2_PORT_GRAPHICS_CHECK=1`.

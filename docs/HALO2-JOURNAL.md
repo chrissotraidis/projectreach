@@ -58,3 +58,45 @@
     - Saved screenshots in `docs/artifacts/2026-12-29/halo2/{H4,H9,H10}/`.
   - `/opt/homebrew/bin/python3 -m unittest discover -s tests -p 'test_halo2_*.py'` -> **11/11 PASS**.
 - **Next step:** Finish fresh Mac Catalyst `HaloPad.app` rebuild (`scripts/builder/build.sh --xbox-only --mac`), run CE gate + safety check, commit locally on `codex/halopad-halo2`, and wait for Chris's retail Halo 2 disc image in `ref/` to run real-disc H2/H5/H6/H7/H8/H9/H10 gameplay verification.
+
+
+## 2026-12-29 — H2, H5, H6, H7, H8, H9, H10, H11 (Real Retail Disc End-to-End Verification)
+
+- **Retail disc verified (ignored `ref/`):**
+  - `ref/Halo 2 (XBCLASSICRP).iso` (4.3 GB trimmed `.xiso`), verified `default.xbe` SHA-256 `03215919bb7163259257d361f4c7bf802a7ab12aa85e2689436369b5c427935d`, maps build `02.09.27.09809`.
+  - Validated & extracted via `port/halo2/h2_xiso.c` (`h2_extract_disc`, `rc=0`, 6.4s) to ignored `ref/halo2-data/` (`default.xbe`, `maps/` with `fonts/`, `bink/`).
+- **H2 (Reference Mac build) — PASS:**
+  - Rebuilt upstream `Halo 2 Port.app` (332/332 imports resolved, 0 lacking, with `port/patches/halo2-macos-log-back-stub.patch` adding `ceil`/`floor` to `MATH`, applied during build and reverted so `ref/halo2-decompiled/` stays clean).
+  - Booted via Vulkan/MoltenVK (`Apple M2`) through `intro_60.bik` -> Title (`0x9`) -> Profile (`0xa`) -> Name Keyboard (`0xa7`) -> Xbox Live (`0x14`) -> Main Menu (`0x6`) and Campaign Opening (`00a_introduction.map`), plus `HALO2_PORT_VERTEX_CODE=0` and `HALO2_PORT_GRAPHICS_CHECK=1` (0 differing pixels).
+  - Evidence: `docs/artifacts/2026-12-29/halo2/H2/{title_ref,mainmenu_ref,mainmenu_vc0,level1_ref}.png`, `{mainmenu_ref,level1_ref}.log`.
+- **Engine bugs diagnosed and fixed during H5/H6/H7 bring-up:**
+  1. Added `ceil` and `floor` to `MATH` in `scripts/halo2/build-apple.py` and `port/patches/halo2-macos-log-back-stub.patch` (now **332/332** host imports resolved, 0 missing stubs across all 3 Apple SDKs).
+  2. Marked `port_player_log_back` `__attribute__((weak))` in `port/halo2/h2_apple_memory.c`.
+  3. Fixed `rewrite_indirect_call` in `port/halo2/pass/h2_host_bias.cpp` to detect both raw `< 4 GiB` and `h2_guest_base`-biased `[h2_guest_base + 0x10000, h2_guest_base + 4 GiB)` guest function pointers (fixed `wma_codec_read_callback` `EXC_BAD_ACCESS`).
+  4. Added non-null pointer equality (`ICmpInst::isEquality()`) operand biasing in `port/halo2/pass/h2_host_bias.cpp` (fixed `XGetDeviceChanges`/`XInputOpen` gamepad/keyboard/touch device matching).
+  5. Added `Constant`/`ConstantAggregate` guest pointer substitution + `removeDeadConstantUsers()` + weak function redirection in `port/halo2/pass/h2_host_bias.cpp`, and switched `scripts/build-ios-app.py` to `-Wl,-force_load` for `libhalopad-halo2.a` so constructor-only host objects (`port/library/startup.c` Havok `default.xbe` values) always link and run.
+  6. Set `HALO2_PORT_XBE`, `HALO2_PORT_GRAPHICS=vulkan`, `HALO2_PORT_SOUND_OUTPUT=auto`, `HALO2_PORT_WINDOW_PLAYER=first`, and MoltenVK `MVK_CONFIG_SHADER_CONVERSION_FLIP_VERTEX_Y=1`, `MVK_CONFIG_FAST_MATH_ENABLED=1`, `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1` before `dlopen` in `port/halo2/h2_apple_window.m` (fixed Vulkan Y-inversion inside Catalyst/iOS app bundles to 0 differing pixels byte-for-byte, and enabled live CoreAudio sound); unbuffered `H2_AUDIO_CAPTURE` in `port/halo2/h2_apple_audio.c`.
+- **H5 & H6 (HaloPad Mac Catalyst + Renderer Parity) — PASS:**
+  - Linked `libhalopad-halo2.a` (21 MiB, 1,131,107 instructions, 332/332 imports) alongside OpenCE 410 into signed Mac Catalyst `HaloPad.app`.
+  - Reached Main Menu (`screen:0x6`) in 6.5s with live CoreAudio sound (`13.65s`, peak 7.3%, RMS 107.7).
+  - `HALO2_PORT_GRAPHICS_CHECK=1` inside HaloPad Catalyst passed with **0 differing pixels byte-for-byte**; Main Menu (`H5/mainmenu_halopad.png`) and Campaign Level 1 (`H6/level1_halopad.png`, `00a_introduction.map`, 68,098 tris, 389 draws) match H2 reference.
+- **H7 (Campaign on Mac Catalyst) — PASS:**
+  - New profile -> intro film cleanly skipped (`libavcodec` intentionally unbundled pending Chris's GPL/LGPL decision; upstream H2 verified `intro_60.bik`) -> `00a_introduction.map` -> playable **The Armory (`01a_tutorial.map`, "One Size Fits All")** -> verified movement, looking, jump, melee, fire, grenade, weapon swap, reload, crouch, flashlight, Campaign Pause Menu (`0x12`), **Revert to Last Save** (clean checkpoint reload), and **Save and Quit** (`0x12` -> `0x7` -> Main Menu).
+  - Keyboard & mouse verified bound to port 1 (`34 bindings`) when no gamepad script is active.
+  - Non-silent campaign audio capture verified (`34.23s` @ 48 kHz stereo PCM, peak 51.8%, RMS 1205.2; WMA music silent without `libavcodec` while all ADPCM/PCM SFX & voices play live).
+  - Evidence: `docs/artifacts/2026-12-29/halo2/H7/{armory_gameplay,pause_menu,after_save_quit}.png`.
+- **H8 (Saves) — PASS:**
+  - Isolated in `Documents/Halo 2/save/u/00000001/{profile,auxilary.bin,savename.port}` (4.1 MB campaign save + 500 B profile, CE saves untouched).
+  - Verified **relaunch + Continue** in a fresh Catalyst `HaloPad.app` resuming straight into **The Armory** (`docs/artifacts/2026-12-29/halo2/H8/{h8_relaunch_continue.log,resumed_after_relaunch.png}`).
+  - Verified **live pin-change backup** writing `Documents/Halo 2/Save Backups/prior-pin-test-<timestamp>/` with full 4.1 MB save before advancing `HaloPadHalo2SaveRevision`.
+- **H9 & H10 (iOS No-JIT + iPad & iPhone Simulators) — PASS (Simulators):**
+  - Rebuilt `libhalopad-halo2.a` across all 3 Apple SDKs (`maccatalyst`, `iphonesimulator`, `iphoneos`, 332/332 imports, 0 missing stubs) and updated signed iOS Simulator `HaloPad.app` (`MoltenVK.framework`).
+  - Verified on **iPad Pro 13-inch (M5)** Simulator via bound `agent-device` + `device_screenshot`: 3-card picker -> Play Halo 2 -> zero-JIT/zero-`PROT_EXEC` log (`reserved 4 GiB guest window at 0x7000000000`, `0 PROT_EXEC`, `57 guest constructors`) -> Title (`H9/ipad_title.png`) -> Main Menu (`H9/ipad_mainmenu.png`) navigated via `HPOverlay` touch controls -> Campaign Level 1 (`H10/ipad_level1_heretic.png` + playable first-person `H10/ipad_armory_playable.png`) -> touch `MOVE`/`LOOK` (completed look-up calibration target)/`Jump`/`Melee` -> `⋯` menu (`H10/ipad_menu_dots.png`) -> background (`home`) & return (`open`, `H10/ipad_resumed.png`).
+  - Verified on **iPhone 17 Pro** Simulator in landscape via bound `agent-device` + `device_screenshot`: 3-card picker -> Play Halo 2 -> Main Menu (`H10/iphone_mainmenu.png`) -> Campaign Level 1 (`H10/iphone_level1.png`, `H10/iphone_prophet_cutscene.png`, `H10/iphone_armory_helmet.png`, playable first-person `H10/iphone_armory_playable.png`) -> touch overlay -> `⋯` menu (`H10/iphone_menu_dots.png`) -> background (`home`) & return (`open`, `H10/iphone_resumed.png`).
+  - Physical iOS device installation deferred pending Chris's explicit OK and device backup.
+- **H11 (Regression & Release Prep) — PASS:**
+  - `test_xbox_*.py`: **494/494 PASS** (0 failures, 0 skipped).
+  - `test_halo2_*.py`: **11/11 PASS** (pin, disc import, picker, 3-SDK `nm -A -u` no-JIT audit).
+  - `scripts/check-repo-safety.sh`: **PASS**; `git -C ref/halo2-decompiled status --short`: clean.
+  - Final clean Mac Catalyst package build: `scripts/builder/build.sh --xbox-only --mac --out generated/builder-h11 --zip generated/builder-h11/HaloPad-mac.zip` + `codesign --verify --deep --strict` **PASS**.
+- **Terminal state:** `HALO2_IOS_SIMULATOR_PLAYABLE` — stopping for Chris's decisions (GPL-3.0-or-later vs. MIT, MoltenVK & optional FFmpeg `libavcodec`, physical iPad/iPhone install OK, and git push/PR/merge approval).

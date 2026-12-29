@@ -91,7 +91,7 @@ void h2_missing_import(uint32_t guest_pc)
 }
 
 /* Added by upstream drives.c (c0ad0b58); player.c is omitted on Apple hosts. */
-void port_player_log_back(void) {}
+__attribute__((weak)) void port_player_log_back(void) {}
 
 static int is_physical(uint64_t at)
 {

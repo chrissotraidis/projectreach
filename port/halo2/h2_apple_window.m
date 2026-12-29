@@ -300,6 +300,8 @@ static void publish_apple_pad_port0(void)
 	int use_touch = g_touch_active;
 	pthread_mutex_unlock(&g_input_lock);
 
+	if (port_gamepad_script_port() == 0)
+		return;
 #if TARGET_OS_MACCATALYST
 	/* On Mac Catalyst, keep port 0 free for keyboard & mouse unless a controller or touch is active. */
 	if (!hw && !use_touch)
@@ -549,8 +551,19 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	/* Enforce zero-JIT vertex program interpreter on Apple platforms (H9). */
 	setenv("HALO2_PORT_VERTEX_CODE", "0", 1);
 	setenv("HALO2_PORT_DRIVE_D", data_dir, 1);
+	char xbe_path[1024];
+	snprintf(xbe_path, sizeof(xbe_path), "%s/default.xbe", data_dir);
+	setenv("HALO2_PORT_XBE", xbe_path, 1);
 	setenv("HALO2_PORT_ROOT", save_dir, 1);
+	setenv("HALO2_PORT_GRAPHICS", "vulkan", 0);
+	setenv("HALO2_PORT_SOUND_OUTPUT", "auto", 0);
+	setenv("HALO2_PORT_WINDOW_PLAYER", "first", 0);
 	setenv("HALO2_PORT_WINDOW", "1", 0);
+	/* Ensure MoltenVK uses standard Metal Y-inversion, fast math, and argument buffers
+	   when dlopen'd inside Mac Catalyst / iOS app bundles (matches upstream macOS loader). */
+	setenv("MVK_CONFIG_SHADER_CONVERSION_FLIP_VERTEX_Y", "1", 0);
+	setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
+	setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
 	/* Prefer bundled libMoltenVK.dylib (Mac Catalyst) or MoltenVK.framework (iOS). */
 	NSString *bundledVk = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libMoltenVK.dylib"];
 	NSString *bundledFw = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];

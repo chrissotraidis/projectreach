@@ -130,7 +130,11 @@ int sound_coreaudio_open(void)
 	}
 	const char *cap = getenv("H2_AUDIO_CAPTURE");
 	if (cap && *cap)
+	{
 		capture_file = fopen(cap, "wb");
+		if (capture_file)
+			setvbuf(capture_file, NULL, _IONBF, 0);
+	}
 	latency = 0;
 	next_block = 0;
 	running = 0;

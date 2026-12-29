@@ -47,7 +47,7 @@ LEFT_OUT = re.compile(
     r'runtime/memory|runtime/code_memory|runtime/places_linux|sound/android|'
     r'runtime/player|library/(blocks|checksum|encode|pages)|online/voice_'
 )
-MATH = 'acos asin atan atan2 cos exp fmod log log10 pow sin sqrt tan'.split()
+MATH = 'acos asin atan atan2 ceil cos exp floor fmod log log10 pow sin sqrt tan'.split()
 IMAGE_DEFS = 'BbDdRrGgSsTtWwVv'
 HOST_DEFS = 'TDS'
 
