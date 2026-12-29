@@ -1,0 +1,199 @@
+/*
+ * port/halo2/h2_apple_audio.c: AudioToolbox AudioQueue sound output for Halo 2
+ * on both Mac Catalyst and iOS (Simulator + Device), with optional raw PCM
+ * capture (H2_AUDIO_CAPTURE=<path>) for non-silent audio verification (H7).
+ *
+ * Replaces port/macos/sound/coreaudio.c so the same code compiles and runs on
+ * Mac Catalyst and iOS without CoreAudio HAL symbols on iOS.
+ */
+#include <AudioToolbox/AudioToolbox.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_MACCATALYST || (TARGET_OS_OSX && !TARGET_OS_IPHONE)
+#include <CoreAudio/CoreAudio.h>
+#define H2_HAS_COREAUDIO_HAL 1
+#else
+#define H2_HAS_COREAUDIO_HAL 0
+#endif
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "coreaudio.h"
+
+enum { block_count = sound_host_reserve / sound_host_period };
+enum { patience_ms = 1000, wait_interval_ms = 10 };
+
+static AudioQueueRef queue;
+static AudioQueueBufferRef blocks[block_count];
+static unsigned frames_in[block_count];
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t returned = PTHREAD_COND_INITIALIZER;
+static unsigned next_block;
+static unsigned width;
+static unsigned latency;
+static int running;
+static FILE *capture_file;
+
+static void done(void *unused, AudioQueueRef from, AudioQueueBufferRef buffer)
+{
+	(void)unused;
+	(void)from;
+	pthread_mutex_lock(&lock);
+	frames_in[(uintptr_t)buffer->mUserData] = 0;
+	pthread_cond_signal(&returned);
+	pthread_mutex_unlock(&lock);
+}
+
+static unsigned in_flight(unsigned *many)
+{
+	unsigned frames = 0, n = 0;
+	pthread_mutex_lock(&lock);
+	for (unsigned i = 0; i < block_count; ++i)
+	{
+		frames += frames_in[i];
+		n += frames_in[i] != 0;
+	}
+	pthread_mutex_unlock(&lock);
+	if (many) *many = n;
+	return frames;
+}
+
+static int take_back(unsigned index)
+{
+	pthread_mutex_lock(&lock);
+	for (unsigned waited = 0; frames_in[index] && waited < patience_ms; waited += wait_interval_ms)
+	{
+		const struct timespec pause = { 0, wait_interval_ms * 1000000L };
+		pthread_cond_timedwait_relative_np(&returned, &lock, &pause);
+	}
+	int ours = !frames_in[index];
+	pthread_mutex_unlock(&lock);
+	return ours;
+}
+
+static void let_go(void)
+{
+	if (capture_file)
+	{
+		fclose(capture_file);
+		capture_file = NULL;
+	}
+	if (!queue)
+		return;
+	AudioQueueStop(queue, true);
+	AudioQueueDispose(queue, true);
+	queue = NULL;
+	pthread_mutex_lock(&lock);
+	memset(frames_in, 0, sizeof(frames_in));
+	pthread_mutex_unlock(&lock);
+}
+
+static int lost(void)
+{
+	let_go();
+	return 0;
+}
+
+unsigned sound_coreaudio_speakers(void)
+{
+	/* Stereo output works reliably across Mac Catalyst, iPad, iPhone, and Simulators. */
+	return 2;
+}
+
+int sound_coreaudio_open(void)
+{
+	let_go();
+	width = sound_output_channels();
+	if (width < 2) width = 2;
+	const AudioStreamBasicDescription form = {
+		.mSampleRate = sound_output_rate,
+		.mFormatID = kAudioFormatLinearPCM,
+		.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+		.mBytesPerPacket = 2 * width,
+		.mFramesPerPacket = 1,
+		.mBytesPerFrame = 2 * width,
+		.mChannelsPerFrame = width,
+		.mBitsPerChannel = 16,
+	};
+	if (AudioQueueNewOutput(&form, done, NULL, NULL, NULL, 0, &queue) != noErr)
+	{
+		queue = NULL;
+		return 0;
+	}
+	for (unsigned i = 0; i < block_count; ++i)
+	{
+		if (AudioQueueAllocateBuffer(queue, sound_host_period * 2 * width, &blocks[i]) != noErr)
+			return lost();
+		blocks[i]->mUserData = (void *)(uintptr_t)i;
+	}
+	const char *cap = getenv("H2_AUDIO_CAPTURE");
+	if (cap && *cap)
+		capture_file = fopen(cap, "wb");
+	latency = 0;
+	next_block = 0;
+	running = 0;
+	return 1;
+}
+
+static int play(const int16_t *samples, unsigned frames)
+{
+	if (!queue || !take_back(next_block))
+		return lost();
+	unsigned many;
+	in_flight(&many);
+	if (running && !many)
+	{
+		sound_host_underrun();
+		if (AudioQueuePause(queue) != noErr)
+			return lost();
+		running = 0;
+	}
+	AudioQueueBufferRef block = blocks[next_block];
+	block->mAudioDataByteSize = frames * 2 * width;
+	memcpy(block->mAudioData, samples, block->mAudioDataByteSize);
+	if (capture_file)
+		fwrite(samples, 1, block->mAudioDataByteSize, capture_file);
+	pthread_mutex_lock(&lock);
+	frames_in[next_block] = frames;
+	pthread_mutex_unlock(&lock);
+	if (AudioQueueEnqueueBuffer(queue, block, 0, NULL) != noErr)
+		return lost();
+	next_block = (next_block + 1) % block_count;
+	in_flight(&many);
+	if (!running && many >= sound_host_first_writes())
+	{
+		if (AudioQueueStart(queue, NULL) != noErr)
+			return lost();
+		running = 1;
+	}
+	return 1;
+}
+
+static unsigned holding(void)
+{
+	return in_flight(NULL) + latency;
+}
+
+static void finish(int played)
+{
+	if (!queue)
+		return;
+	unsigned many;
+	in_flight(&many);
+	if (played && many)
+	{
+		if (!running && AudioQueueStart(queue, NULL) != noErr)
+			played = 0;
+		if (played)
+			AudioQueueFlush(queue);
+		for (unsigned i = 0; played && i < block_count; ++i)
+			played = take_back((next_block + i) % block_count);
+	}
+	let_go();
+}
+
+const struct sound_host sound_coreaudio_host = {
+	"coreaudio", play, finish, 0, sound_host_reserve, holding
+};

@@ -1,0 +1,7 @@
+{
+  "name": "MoltenVK",
+  "version": "1.4.2",
+  "license": "Apache-2.0",
+  "url": "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-all.tar",
+  "notes": "Official KhronosGroup MoltenVK multi-platform XCFramework (macOS/Catalyst, iOS Simulator, iOS Device). Required for Halo 2 Vulkan-on-Metal rendering across Apple platforms."
+}

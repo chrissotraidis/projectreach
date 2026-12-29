@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "halo2-decompiled",
+  "url": "https://github.com/kirklandsig/halo2-decompiled.git",
+  "revision": "d46f161d5a80ff5df42c5ba6e2732237054d2a2a",
+  "pinned": "2026-12-28",
+  "license": "GPL-3.0-or-later",
+  "scarlet_noble_comparison": {
+    "url": "https://github.com/Scarlet-Noble/halo2-decompiled.git",
+    "tag": "port-test-mac-2026-12-27a",
+    "revision": "e0dcee441b8744b5d2c307d82f7f92b437877c41",
+    "note": "Compared 2026-12-28. Upstream main already contains Mac system link (#2507) and sqrtf (8838b071). Scarlet-Noble build 5 carries additional Mac fixes not yet upstream: display-refresh/frame-pacing (369a7988, 392e66e3), partial-clear pipeline prewarming (77955d6a), immediate file-read visibility (8ef303f8), older-macOS bundling helpers (lowest_system.py, libraries.sh), and port/macos/drive/ test harness."
+  },
+  "note": "Fetched into ignored ref/halo2-decompiled/ only. Never commit upstream sources, disc images, default.xbe, maps, films, saves, or built game code."
+}

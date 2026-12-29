@@ -27,6 +27,13 @@
 #include "xg_overlay_input.h"
 #include "../runtime/halopad_log.h"
 
+/* Optional Halo 2 edition (port/ios/HaloPadHalo2.m), weak-linked so CE-only harnesses compile standalone. */
+extern BOOL HPHalo2HasData(void) __attribute__((weak));
+extern NSDictionary *HPHalo2BuildInfo(void) __attribute__((weak));
+extern NSString *HPHalo2ReleaseLabel(NSDictionary *build) __attribute__((weak));
+extern NSString *HPHalo2AboutSummary(void) __attribute__((weak));
+extern UIViewController *HPHalo2ViewControllerMake(void (^returnToChooser)(void)) __attribute__((weak));
+
 #if TARGET_OS_MACCATALYST
 /* On a Mac the keyboard and mouse play the Xbox edition as on a PC: keys go to the engine,
    and while the game runs the pointer is locked so the mouse aims. F12 frees or recaptures
@@ -644,7 +651,7 @@ static NSString *const HPProjectURL = @"https://github.com/chrissotraidis/projec
 {
 	UIStackView *cards, *footer;
 	BOOL appeared;
-	UIButton *pc_play, *xbox_play;
+	UIButton *pc_play, *xbox_play, *halo2_play;
 	BOOL choosing;
 }
 
@@ -876,7 +883,23 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 		ready:xbox_ready status:xbox_ready ? @"Ready to play" : @"Add your Xbox disc image first"
 		play:xbox_ready ? @"Play Xbox" : @"Add Your Xbox Disc" identifier:@"engine.xbox" action:@selector(chooseXbox)
 		last:[last isEqual:@"xbox"] extra:HPXboxSupportsQuality(build) ? [self graphicsChoice] : nil button:&xbox_play];
-	cards = [[UIStackView alloc] initWithArrangedSubviews:@[ pc, xbox ]];
+	NSMutableArray<UIView *> *cardViews = [NSMutableArray arrayWithObjects:pc, xbox, nil];
+	if (HPHalo2ViewControllerMake)
+	{
+		NSDictionary *h2build = HPHalo2BuildInfo ? HPHalo2BuildInfo() : @{};
+		BOOL h2_ready = HPHalo2HasData ? HPHalo2HasData() : NO;
+		UIColor *amber = [UIColor colorWithRed:0.96 green:0.72 blue:0.24 alpha:1];
+		NSString *h2label = HPHalo2ReleaseLabel ? HPHalo2ReleaseLabel(h2build) : @"retail-2004";
+		UIView *halo2 = [self cardTitle:@"Halo 2" platform:[h2build[@"candidate"] boolValue] ? @"XBOX · PREVIEW" : @"XBOX · EXPERIMENTAL"
+			symbol:@"gamecontroller.fill" accent:amber
+			version:[NSString stringWithFormat:@"halo2-decompiled %@ · Metal", h2label]
+			about:@"The original 2004 Xbox campaign, from your own retail disc."
+			ready:h2_ready status:h2_ready ? @"Ready to play" : @"Add your Halo 2 disc image first"
+			play:h2_ready ? @"Play Halo 2" : @"Add Your Halo 2 Disc" identifier:@"engine.halo2" action:@selector(chooseHalo2)
+			last:[last isEqual:@"halo2"] extra:nil button:&halo2_play];
+		[cardViews addObject:halo2];
+	}
+	cards = [[UIStackView alloc] initWithArrangedSubviews:cardViews];
 	cards.spacing = 20;
 	cards.distribution = UIStackViewDistributionFillEqually;
 	cards.alignment = UIStackViewAlignmentFill;
@@ -938,7 +961,7 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 		[stack.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
 		[stack.topAnchor constraintGreaterThanOrEqualToAnchor:content.topAnchor constant:24],
 		[stack.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-24],
-		[stack.widthAnchor constraintLessThanOrEqualToConstant:1040],
+		[stack.widthAnchor constraintLessThanOrEqualToConstant:cards.arrangedSubviews.count > 2 ? 1180 : 1040],
 		[stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:content.leadingAnchor constant:24],
 		[stack.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-24]]];
 	NSLayoutConstraint *height = [content.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor];
@@ -948,10 +971,11 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 	width.priority = UILayoutPriorityDefaultHigh;
 	width.active = YES;
 	self.view = root;
-	/* development: HALOPAD_CHOOSE=pc or xbox presses that card once the picker is up */
-	if (getenv("HALOPAD_CHOOSE") && (!strcmp(getenv("HALOPAD_CHOOSE"), "pc") || !strcmp(getenv("HALOPAD_CHOOSE"), "xbox")))
+	/* development: HALOPAD_CHOOSE=pc, xbox or halo2 presses that card once the picker is up */
+	const char *choose = getenv("HALOPAD_CHOOSE");
+	if (choose && (!strcmp(choose, "pc") || !strcmp(choose, "xbox") || (!strcmp(choose, "halo2") && halo2_play)))
 	{
-		UIButton *play = strcmp(getenv("HALOPAD_CHOOSE"), "xbox") ? pc_play : xbox_play;
+		UIButton *play = !strcmp(choose, "halo2") ? halo2_play : !strcmp(choose, "xbox") ? xbox_play : pc_play;
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
 			[play sendActionsForControlEvents:UIControlEventTouchUpInside];
 		});
@@ -961,7 +985,8 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 - (void)viewDidLayoutSubviews
 {
 	[super viewDidLayoutSubviews];
-	BOOL narrow = self.view.bounds.size.width < 700 || UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
+	CGFloat threshold = cards.arrangedSubviews.count > 2 ? 860 : 700;
+	BOOL narrow = self.view.bounds.size.width < threshold || UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
 	cards.distribution = narrow ? UIStackViewDistributionFill : UIStackViewDistributionFillEqually;
 	cards.axis = narrow ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
 	footer.alignment = narrow ? UIStackViewAlignmentFill : UIStackViewAlignmentCenter;
@@ -1008,31 +1033,37 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 {
 	NSDictionary *build = xbox_build();
 	NSString *revision = build[@"revision"] ?: @"unknown";
+	NSString *halo2Section = HPHalo2AboutSummary ? [@"\n\n" stringByAppendingString:HPHalo2AboutSummary()] : @"";
 	NSString *message = [NSString stringWithFormat:@"Windows: %@\n\n"
-		@"Xbox: Halo: Combat Evolved on OpenCE %@ (%@, built %@), drawn through Metal.%@ The Xbox edition is experimental; full campaign progression and every system link setup are not yet verified on iPad.\n\n"
-		@"The two editions cannot play together. Each keeps its own saves; Xbox saves are backed up whenever its engine changes.\n\nProject Reach: %@",
+		@"Xbox: Halo: Combat Evolved on OpenCE %@ (%@, built %@), drawn through Metal.%@ The Xbox edition is experimental; full campaign progression and every system link setup are not yet verified on iPad.%@\n\n"
+		@"Each edition keeps its own saves and data folder; Xbox saves are backed up whenever an engine changes.\n\nProject Reach: %@",
 		self.makePC ? @"Halo Custom Edition 1.10, translated to run natively on Apple silicon with Metal." : @"Not included. Build with your PC installer in PadMint to add Custom Edition; your Xbox files stay in place.",
 		xbox_release(build), [revision substringToIndex:MIN((NSUInteger)8, revision.length)], build[@"built"] ?: @"locally",
-		[build[@"candidate"] boolValue] ? @" This is a preview build." : @"", HPProjectURL];
+		[build[@"candidate"] boolValue] ? @" This is a preview build." : @"", halo2Section, HPProjectURL];
 	UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"About These Builds" message:message preferredStyle:UIAlertControllerStyleAlert];
 	[alert addAction:[UIAlertAction actionWithTitle:@"Open GitHub" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self openProject]; }]];
 	[alert addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
 	[self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)show:(UIViewController *)controller
+- (void)show:(UIViewController *)controller engineKey:(NSString *)engineKey
 {
 	if (choosing || !controller)
 		return;
 	choosing = YES;
 	UIWindow *window = self.view.window;
-	[NSUserDefaults.standardUserDefaults setObject:[controller isKindOfClass:HPXboxViewController.class] ? @"xbox" : @"pc" forKey:@"HaloPadLastEngine"];
+	[NSUserDefaults.standardUserDefaults setObject:engineKey forKey:@"HaloPadLastEngine"];
 	window.rootViewController = controller;
+}
+
+- (void)show:(UIViewController *)controller
+{
+	[self show:controller engineKey:[controller isKindOfClass:HPXboxViewController.class] ? @"xbox" : @"pc"];
 }
 
 - (void)choosePC
 {
-	if (self.makePC) { [self show:self.makePC()]; return; }
+	if (self.makePC) { [self show:self.makePC() engineKey:@"pc"]; return; }
 	UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Add Custom Edition"
 		message:@"In PadMint on your Mac, select HaloPad and your original HaloCESetup.exe, with product-key.txt beside it. This builds both editions. Install over this app with the same signing identity to keep your Xbox maps, saves and settings. Do not delete HaloPad."
 		preferredStyle:UIAlertControllerStyleAlert];
@@ -1048,13 +1079,24 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 		self->choosing = NO;
 		window.rootViewController = self;
 	};
-	[self show:controller];
+	[self show:controller engineKey:@"xbox"];
+}
+- (void)chooseHalo2
+{
+	if (!HPHalo2ViewControllerMake)
+		return;
+	__weak UIWindow *window = self.view.window;
+	UIViewController *controller = HPHalo2ViewControllerMake(^{
+		self->choosing = NO;
+		window.rootViewController = self;
+	});
+	[self show:controller engineKey:@"halo2"];
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? UIInterfaceOrientationMaskAll : UIInterfaceOrientationMaskLandscape; }
 @end
 
-/* HALOPAD_ENGINE=pc or xbox skips the picker (development and tests) */
+/* HALOPAD_ENGINE=pc, xbox or halo2 skips the picker (development and tests) */
 UIViewController *HPEngineChooserMake(UIViewController *(^makePC)(void))
 {
 	const char *engine = getenv("HALOPAD_ENGINE");
@@ -1063,6 +1105,8 @@ UIViewController *HPEngineChooserMake(UIViewController *(^makePC)(void))
 		return makePC();
 	if (engine && !strcmp(engine, "xbox"))
 		return [HPXboxViewController new];
+	if (engine && !strcmp(engine, "halo2") && HPHalo2ViewControllerMake)
+		return HPHalo2ViewControllerMake(nil);
 	chooser = [HPEngineChooser new];
 	chooser.makePC = makePC;
 	return chooser;

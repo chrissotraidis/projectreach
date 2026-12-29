@@ -9,8 +9,7 @@ Everything a player needs to build, install, update and play HaloPad. The
 
 ## What you need
 
-HaloPad plays two editions of Halo. **Start with the Xbox edition.** It has the full campaign and
-the busiest online games, it builds on any computer, and it needs only one file from you.
+HaloPad plays three editions of Halo: **Halo: Combat Evolved (Xbox)**, **Halo 2 (Xbox)**, and **Halo Custom Edition (PC)**. **Start with an Xbox edition.** It has the full campaign, builds on any computer (CE), and needs only your own retail disc image.
 
 ### Xbox edition: one disc image file
 
@@ -25,9 +24,22 @@ first Xbox console.
 | **Other regions** | OpenCE, the engine HaloPad uses, says European (PAL) and other versions work. HaloPad has only been tested with the USA version |
 | **Free space** | About 2 GB on the device you play on for the maps HaloPad copies out, plus room for the file itself while you add it |
 
-**These will not work:** Halo for PC, Halo: Custom Edition, Halo: Combat Evolved Anniversary,
-the Master Chief Collection, Halo 2 or any later Halo, and versions for Xbox 360, Xbox One or
+**These will not work for the Halo: Combat Evolved Xbox edition:** Halo for PC, Halo: Custom Edition, Halo: Combat Evolved Anniversary,
+the Master Chief Collection, Halo 2 (use the **Halo 2** edition card instead) or any later Halo, and versions for Xbox 360, Xbox One or
 Xbox Series consoles.
+
+### Halo 2 edition: one original Xbox (2004) retail disc image
+
+You need a disc image of **Halo 2 for the original Xbox (2004 retail, no title updates)**.
+
+| | |
+| --- | --- |
+| **The game** | Halo 2, original Xbox (2004 retail, build `02.09.27.09809`, no title updates) |
+| **The file** | Trimmed `.xiso` or full Redump `.iso`, added directly on the Halo 2 card |
+| **Required files copied** | `default.xbe`, `maps/` (including `maps/fonts/`), and `bink/` into `Documents/Halo 2` |
+| **Free space** | About 4 to 5 GB on the device you play on, plus space for the image while importing |
+
+**These will not work for Halo 2:** Halo: Combat Evolved, Halo 2 title updates / other builds, Halo 2 for Vista/PC, Xbox 360, or the Master Chief Collection. HaloPad checks the retail `default.xbe` SHA-256 and map build before copying. Halo 2 saves stay in `Documents/Halo 2/save` and are backed up automatically before an engine pin change.
 
 Make the disc image from a Halo disc you own. If you already play Halo in the xemu Xbox emulator,
 the file you use there works here too. HaloPad checks the file when you add it: a message that it

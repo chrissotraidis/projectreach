@@ -1,0 +1,73 @@
+"""Static and translator unit tests for Halo 2 Apple zero-JIT execution (H9)."""
+import importlib.util
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PORT_H2 = ROOT / 'port/halo2'
+
+
+def load_translator():
+    spec = importlib.util.spec_from_file_location('h2_translate', ROOT / 'scripts/halo2/translate.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Halo2NoJitCodeInspectionTests(unittest.TestCase):
+    def test_apple_runtime_contains_no_prot_exec_icache_execv_or_fixed_bias(self):
+        runtime_files = [
+            PORT_H2 / 'h2_apple_memory.c',
+            PORT_H2 / 'h2_apple_window.m',
+            PORT_H2 / 'h2_apple_compat.c',
+            PORT_H2 / 'h2_apple_audio.c',
+            PORT_H2 / 'h2_no_vertex_jit.c',
+            PORT_H2 / 'h2_game_calls.h',
+        ]
+        for path in runtime_files:
+            text = path.read_text()
+            # Strip comments and string literals so log text ("no PROT_EXEC") does not false-positive.
+            code = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+            code = re.sub(r'//.*', '', code)
+            code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+            self.assertNotIn('PROT_EXEC', code, f'PROT_EXEC found in {path.name}')
+            self.assertNotIn('sys_icache_invalidate', code, f'sys_icache_invalidate found in {path.name}')
+            self.assertNotIn('execv(', code, f'execv found in {path.name}')
+            self.assertNotIn('0x10000000000', code, f'hardcoded 1 TiB GUEST_BIAS found in {path.name}')
+
+    def test_translator_rewrites_memory_adrp_sp_and_indirect_branches(self):
+        mod = load_translator()
+        t = mod.Translator(imports={0x20001000: '_host_malloc', 0x20001004: '?bink_open_movie@@YAPAXPBDK@Z'})
+
+        t.instruction(0x20000000, 'ldr', 'w0, [x1, #8]')
+        self.assertEqual(t.out[-2:], ['\tadd\tx27, x28, w1, uxtw', '\tldr\tw0, [x27, #8]'])
+
+        t.instruction(0x20000004, 'ldr', 'x0, [sp, #16]')
+        self.assertEqual(t.out[-1], '\tldr\tx0, [sp, #16]')
+
+        t.instruction(0x20000008, 'adrp', 'x2, 0x20050000 <sym>')
+        self.assertEqual(t.out[-2:], ['\tmovz\tw2, #0x0', '\tmovk\tw2, #0x2005, lsl #16'])
+
+        # Nested angle brackets with +0x... offset in MSVC-mangled C++ symbol names
+        t.instruction(0x20000020, 'adrp', 'x8, 0x20a51000 <?seen~4PAU<unnamed-type-seen>~A+0x72c>')
+        self.assertEqual(t.out[-2:], ['\tmovz\tw8, #0x1000', '\tmovk\tw8, #0x20a5, lsl #16'])
+
+        t.instruction(0x2000000c, 'bl', '0x20001000 <malloc>')
+        self.assertEqual(t.out[-1], '\tbl\t_host_malloc')
+
+        t.instruction(0x2000001c, 'b', '0x20001004 <bink_open>')
+        self.assertEqual(t.out[-1], '\tb\t"?bink_open_movie@@YAPAXPBDK@Z"')
+
+        t.instruction(0x20000010, 'blr', 'x8')
+        self.assertEqual(t.out[-2:], ['\tmov\tw27, w8', '\tbl\t_h2_dispatch'])
+
+        t.instruction(0x20000014, 'add', 'x3, sp, #32')
+        self.assertEqual(t.out[-2:], ['\tadd\tx3, sp, #32', '\tmov\tw3, w3'])
+
+        with self.assertRaises(SystemExit):
+            t.instruction(0x20000018, 'mov', 'x28, x0')
+
+
+if __name__ == '__main__':
+    unittest.main()

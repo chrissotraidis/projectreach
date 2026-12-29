@@ -1,0 +1,72 @@
+// port/halo2/h2_runtime.s: entering Halo 2 AOT-translated guest code and
+// indirect dispatch (guest code PCs + synthetic host COM callback IDs).
+//
+// Guest code runs with x28 = h2_guest_base (4 GiB-aligned reservation) and
+// uses x27 as scratch. Both are callee-saved on Apple ARM64.
+
+    .text
+    .p2align 2
+
+// uint64_t h2_call(uint32_t fn, uint64_t a0..a5)
+    .globl _h2_call
+_h2_call:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    stp     x27, x28, [sp, #16]
+    adrp    x28, _h2_guest_base@PAGE
+    ldr     x28, [x28, _h2_guest_base@PAGEOFF]
+    mov     w27, w0
+    mov     x0, x1
+    mov     x1, x2
+    mov     x2, x3
+    mov     x3, x4
+    mov     x4, x5
+    mov     x5, x6
+    bl      _h2_dispatch
+    ldp     x27, x28, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+// uint64_t h2_call_on(uintptr_t stack_top, uint32_t fn, uint64_t a0..a3)
+    .globl _h2_call_on
+_h2_call_on:
+    stp     x29, x30, [sp, #-48]!
+    mov     x29, sp
+    stp     x27, x28, [sp, #16]
+    str     x19, [sp, #32]
+    mov     x19, sp
+    mov     sp, x0
+    adrp    x28, _h2_guest_base@PAGE
+    ldr     x28, [x28, _h2_guest_base@PAGEOFF]
+    mov     w27, w1
+    mov     x0, x2
+    mov     x1, x3
+    mov     x2, x4
+    mov     x3, x5
+    bl      _h2_dispatch
+    mov     sp, x19
+    ldr     x19, [sp, #32]
+    ldp     x27, x28, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+
+// Dispatch guest PC in w27:
+//   - If w27 in [0x1e000000, 0x1e001000): synthetic host callback ID (COM vtable slots)
+//     index = (w27 - 0x1e000000) >> 2; branch to _h2_host_callbacks[index].
+//   - Otherwise: look up translated code in _h2_guest_dispatch (emitted by translate.py).
+    .globl _h2_dispatch
+_h2_dispatch:
+    movz    w16, #0x1e00, lsl #16
+    sub     w17, w27, w16
+    cmp     w17, #0x1000
+    b.hs    1f
+    lsr     w17, w17, #2
+    adrp    x16, _h2_host_callbacks@PAGE
+    add     x16, x16, _h2_host_callbacks@PAGEOFF
+    ldr     x16, [x16, x17, lsl #3]
+    cbz     x16, 2f
+    br      x16
+1:
+    b       _h2_guest_dispatch
+2:
+    brk     #0x2001

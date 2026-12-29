@@ -1,0 +1,408 @@
+/*
+ * port/halo2/pass/h2_host_bias.cpp: dynamic-base LLVM pass for HaloPad's
+ * Apple (Mac Catalyst + iOS) Halo 2 host C code.
+ *
+ * Adapted from upstream port/macos/pass/host_bias.cpp with three upgrades for
+ * single-process Catalyst & iOS execution (zero JIT, zero mirror(), zero execv):
+ *   1. Replaces the hardcoded GUEST_BIAS (0x10000000000) with a dynamic
+ *      4 GiB-aligned base loaded from `extern uint64_t h2_guest_base;`.
+ *   2. Resolves shared globals (shared.h) and game image variables (?g_*)
+ *      dynamically against `h2_guest_base` instead of fixed constants.
+ *   3. Routes indirect calls targeting guest addresses (< 4 GiB) through
+ *      `_h2_dispatch_lookup` with callee-saved x28 switched to `h2_guest_base`,
+ *      while keeping direct/host calls (MoltenVK, CoreAudio, FFmpeg) untouched.
+ */
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/NoFolder.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Plugins/PassPlugin.h"
+#include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <string>
+
+using namespace llvm;
+
+namespace {
+constexpr uint64_t least_address = 0x10000;
+constexpr uint64_t shared_slot_bytes = 0x1000;
+
+struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
+    static GlobalVariable *get_guest_base_global(Module &m) {
+        if (GlobalVariable *g = m.getNamedGlobal("h2_guest_base"))
+            return g;
+        return new GlobalVariable(m, Type::getInt64Ty(m.getContext()), false,
+                                  GlobalValue::ExternalLinkage, nullptr, "h2_guest_base");
+    }
+
+    static FunctionCallee get_dispatch_lookup(Module &m) {
+        LLVMContext &ctx = m.getContext();
+        return m.getOrInsertFunction("h2_dispatch_lookup",
+                                     PointerType::getUnqual(ctx), Type::getInt32Ty(ctx));
+    }
+
+    static void reserve_x27_x28(Function &f) {
+        if (f.isDeclaration())
+            return;
+        std::string features;
+        if (f.hasFnAttribute("target-features"))
+            features = f.getFnAttribute("target-features").getValueAsString().str();
+        for (const char *feat : {"+reserve-x27", "+reserve-x28"}) {
+            if (features.find(feat) == std::string::npos) {
+                if (!features.empty())
+                    features += ",";
+                features += feat;
+            }
+        }
+        f.addFnAttr("target-features", features);
+    }
+
+    /* Replace every use of a global symbol G with dynamic (h2_guest_base | guest_addr)
+       inside each function that references G. */
+    static void redirect_global_to_guest(Module &m, GlobalValue &g, uint64_t guest_addr,
+                                         GlobalVariable *base_global) {
+        SmallVector<Use *, 16> uses;
+        for (Use &u : g.uses())
+            uses.push_back(&u);
+
+        DenseMap<Function *, Value *> per_fn;
+        for (Use *u : uses) {
+            User *usr = u->getUser();
+            if (auto *inst = dyn_cast<Instruction>(usr)) {
+                Function *fn = inst->getFunction();
+                Value *&cached = per_fn[fn];
+                if (!cached) {
+                    IRBuilder<NoFolder> b(&fn->getEntryBlock(), fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+                    Value *base = b.CreateLoad(b.getInt64Ty(), base_global);
+                    Value *addr = b.CreateOr(base, b.getInt64(guest_addr));
+                    cached = b.CreateIntToPtr(addr, g.getType());
+                }
+                u->set(cached);
+            } else if (auto *ce = dyn_cast<ConstantExpr>(usr)) {
+                /* Unwrap constant expressions (e.g. GEP / bitcast of the global) into instructions. */
+                SmallVector<Use *, 8> ce_uses;
+                for (Use &cu : ce->uses())
+                    ce_uses.push_back(&cu);
+                for (Use *cu : ce_uses) {
+                    if (auto *inst = dyn_cast<Instruction>(cu->getUser())) {
+                        Function *fn = inst->getFunction();
+                        Value *&cached = per_fn[fn];
+                        if (!cached) {
+                            IRBuilder<NoFolder> b(&fn->getEntryBlock(), fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+                            Value *base = b.CreateLoad(b.getInt64Ty(), base_global);
+                            Value *addr = b.CreateOr(base, b.getInt64(guest_addr));
+                            cached = b.CreateIntToPtr(addr, g.getType());
+                        }
+                        Instruction *materialized = ce->getAsInstruction();
+                        for (unsigned op = 0; op < materialized->getNumOperands(); ++op)
+                            if (materialized->getOperand(op) == &g)
+                                materialized->setOperand(op, cached);
+                        materialized->insertBefore(inst->getIterator());
+                        cu->set(materialized);
+                    }
+                }
+            }
+        }
+    }
+
+    struct Moved {
+        Function &f;
+        Value *base;
+        DenseMap<Value *, Value *> done{};
+
+        static Value *translate_if_in_range(IRBuilder<NoFolder> &b, Value *base, Value *pointer, uint64_t least) {
+            Value *value = b.CreatePtrToInt(pointer, b.getInt64Ty());
+            Value *low = b.CreateICmpULT(b.CreateSub(value, b.getInt64(least)), b.getInt64(0x100000000ULL - least));
+            Value *moved = b.CreateIntToPtr(b.CreateOr(value, base), pointer->getType());
+            return b.CreateSelect(low, moved, pointer);
+        }
+
+        Value *of(Value *pointer) {
+            auto found = done.find(pointer);
+            if (found != done.end())
+                return found->second;
+            if (isa<AllocaInst>(pointer) || isa<GlobalValue>(pointer))
+                return done[pointer] = pointer;
+            if (auto *gep = dyn_cast<GetElementPtrInst>(pointer)) {
+                auto *copy = cast<GetElementPtrInst>(gep->clone());
+                copy->setNoWrapFlags(GEPNoWrapFlags::none());
+                copy->insertAfter(gep->getIterator());
+                done[pointer] = copy;
+                copy->setOperand(0, of(gep->getPointerOperand()));
+                return copy;
+            }
+            if (auto *phi = dyn_cast<PHINode>(pointer)) {
+                PHINode *copy = PHINode::Create(phi->getType(), phi->getNumIncomingValues(), "", phi->getIterator());
+                done[pointer] = copy;
+                for (unsigned i = 0; i < phi->getNumIncomingValues(); ++i)
+                    copy->addIncoming(of(phi->getIncomingValue(i)), phi->getIncomingBlock(i));
+                return copy;
+            }
+            if (auto *select = dyn_cast<SelectInst>(pointer)) {
+                Value *yes = of(select->getTrueValue()), *no = of(select->getFalseValue());
+                IRBuilder<NoFolder> b(select);
+                return done[pointer] = b.CreateSelect(select->getCondition(), yes, no);
+            }
+            IRBuilder<NoFolder> b(f.getContext());
+            if (auto *at = dyn_cast<Instruction>(pointer)) {
+                auto place = at->getInsertionPointAfterDef();
+                if (!place)
+                    report_fatal_error("h2-host-bias: a pointer with no one place after it");
+                b.SetInsertPoint(*place);
+                b.SetCurrentDebugLocation(at->getDebugLoc());
+            } else {
+                auto after_base = cast<Instruction>(base)->getInsertionPointAfterDef();
+                b.SetInsertPoint(*after_base);
+            }
+            return done[pointer] = translate_if_in_range(b, base, pointer, 0);
+        }
+    };
+
+    static bool is_default_pointer(Value *value) {
+        Type *type = value->getType();
+        return type->isPointerTy() && type->getPointerAddressSpace() == 0;
+    }
+
+    static void access(Moved &moved, Use &use) {
+        Value *pointer = use.get();
+        if (!is_default_pointer(pointer))
+            return;
+        use.set(moved.of(pointer));
+    }
+
+    static void operand(Instruction &at, Value *base, Use &use, uint64_t least) {
+        Value *pointer = use.get();
+        if (!is_default_pointer(pointer))
+            return;
+        const Value *root = pointer->stripInBoundsOffsets();
+        if (isa<AllocaInst>(root) || isa<GlobalValue>(root))
+            return;
+        IRBuilder<NoFolder> b(&at);
+        use.set(Moved::translate_if_in_range(b, base, pointer, least));
+    }
+
+    /* shared.h globals placed at SHARED_AT inside the dynamic 4 GiB guest window. */
+    static void share(Module &m, GlobalVariable *base_global) {
+        static const char *const names[] = {
+            "D3D__pDevice",
+            "D3D__RenderState",
+            "D3D__TextureState",
+            "D3D__DirtyFlags",
+            "D3DSIMPLERENDERSTATEENCODE",
+            "?m_PushSegmentSize@CDevice@D3D@@2KA",
+            "g_sound_processor_restart_count",
+            "port_xdevice_gamepad",
+            "port_xdevice_memory_unit",
+            "port_xdevice_voice_headphone",
+            "port_xdevice_voice_microphone",
+        };
+        constexpr uint64_t shared_at = 0x1f000000ULL;
+        uint64_t at = shared_at;
+        for (const char *name : names) {
+            GlobalVariable *g = m.getNamedGlobal(name);
+            if (!g)
+                g = m.getNamedGlobal(std::string("\1") + name);
+            if (g) {
+                if (g->hasInitializer() && !g->getInitializer()->isNullValue()) {
+                    Type *type = g->getValueType();
+                    auto *start = new GlobalVariable(m, type, true, GlobalValue::PrivateLinkage, g->getInitializer());
+                    Function *copy = Function::Create(FunctionType::get(Type::getVoidTy(m.getContext()), false),
+                                                      GlobalValue::InternalLinkage, "h2_mac_share", m);
+                    IRBuilder<> b(BasicBlock::Create(m.getContext(), "", copy));
+                    Value *base = b.CreateLoad(b.getInt64Ty(), base_global);
+                    Value *there = b.CreateIntToPtr(b.CreateOr(base, b.getInt64(at)), g->getType());
+                    b.CreateMemCpy(there, MaybeAlign(16), start, MaybeAlign(),
+                                   m.getDataLayout().getTypeAllocSize(type));
+                    b.CreateRetVoid();
+                    appendToGlobalCtors(m, copy, 200);
+                }
+                redirect_global_to_guest(m, *g, at, base_global);
+                if (g->use_empty())
+                    g->eraseFromParent();
+            }
+            at += shared_slot_bytes;
+        }
+    }
+
+    static void reach(Module &m, GlobalVariable *base_global) {
+        const char *list = getenv("HALO2_HOST_IMAGE_VARIABLES");
+        if (!list)
+            return;
+        std::ifstream file(list);
+        std::map<std::string, uint64_t> at;
+        std::string name;
+        uint64_t address;
+        while (file >> name >> address)
+            at[name] = address;
+        auto lookup = [&](GlobalValue &g, uint64_t &out) -> bool {
+            std::string plain = g.getName().str();
+            plain.erase(0, plain.find_first_not_of('\1'));
+            std::replace(plain.begin(), plain.end(), '@', '~');
+            auto found = at.find(plain);
+            if (found == at.end())
+                return false;
+            out = found->second;
+            return true;
+        };
+        for (GlobalVariable &g : make_early_inc_range(m.globals())) {
+            bool use_image = g.isDeclaration() ? g.getName().contains("?g_") : g.hasWeakLinkage();
+            if (!use_image)
+                continue;
+            uint64_t guest_addr = 0;
+            if (lookup(g, guest_addr)) {
+                redirect_global_to_guest(m, g, guest_addr, base_global);
+                if (g.use_empty())
+                    g.eraseFromParent();
+            }
+        }
+    }
+
+    /* Defer constructors into __DATA,h2_first and __DATA,h2_ctors so they run only
+       when Halo 2 is chosen (not at app launch when CE or PC is chosen!). */
+    static void later(Module &m) {
+        GlobalVariable *list = m.getNamedGlobal("llvm.global_ctors");
+        if (!list || !list->hasInitializer())
+            return;
+        SmallVector<GlobalValue *, 8> kept;
+        if (auto *entries = dyn_cast<ConstantArray>(list->getInitializer())) {
+            for (Use &entry : entries->operands()) {
+                auto *fields = cast<ConstantStruct>(entry.get());
+                auto *call = dyn_cast<Function>(fields->getOperand(1)->stripPointerCasts());
+                if (!call)
+                    continue;
+                auto *pointer = new GlobalVariable(m, call->getType(), false, GlobalValue::PrivateLinkage, call);
+                pointer->setSection(call->getName().starts_with("h2_mac_share") ? "__DATA,h2_first"
+                                                                                : "__DATA,h2_ctors");
+                kept.push_back(pointer);
+            }
+        }
+        list->eraseFromParent();
+        appendToUsed(m, kept);
+    }
+
+    static void widths(Function &f) {
+        if (f.isDeclaration() || f.hasLocalLinkage())
+            return;
+        for (Argument &a : f.args()) {
+            a.removeAttr(Attribute::ZExt);
+            a.removeAttr(Attribute::SExt);
+        }
+    }
+
+    /* Rewrite an indirect call so that if its target pointer lies in [least_address, 4 GiB),
+       we resolve the translated guest function via h2_dispatch_lookup and run it with x28 = h2_guest_base. */
+    static void rewrite_indirect_call(Module &m, CallBase &call, Value *base) {
+        IRBuilder<NoFolder> b(&call);
+        Value *orig = call.getCalledOperand();
+        Value *as_int = b.CreatePtrToInt(orig, b.getInt64Ty());
+        Value *is_guest = b.CreateICmpULT(b.CreateSub(as_int, b.getInt64(least_address)),
+                                          b.getInt64(0x100000000ULL - least_address));
+
+        /* Look up translated PC only when address is in guest range; otherwise keep orig. */
+        Value *guest32 = b.CreateTrunc(as_int, b.getInt32Ty());
+        FunctionCallee lookup = get_dispatch_lookup(m);
+        /* Fast select: pass 0 when not guest; h2_dispatch_lookup(0) returns NULL quickly. */
+        Value *arg = b.CreateSelect(is_guest, guest32, b.getInt32(0));
+        Value *translated = b.CreateCall(lookup, {arg});
+        Value *target = b.CreateSelect(is_guest, translated, orig);
+        call.setCalledOperand(target);
+
+        /* Ensure x28 holds h2_guest_base across the call (restoring caller's x28 after).
+           Since this function has +reserve-x28, LLVM never allocates x28 for local values. */
+        FunctionType *read_x28_ty = FunctionType::get(b.getInt64Ty(), false);
+        FunctionType *write_x28_ty = FunctionType::get(b.getVoidTy(), {b.getInt64Ty()}, false);
+        Value *saved_x28 = b.CreateCall(read_x28_ty, InlineAsm::get(read_x28_ty, "mov $0, x28", "=r", true));
+        Value *next_x28 = b.CreateSelect(is_guest, base, saved_x28);
+        b.CreateCall(write_x28_ty, InlineAsm::get(write_x28_ty, "mov x28, $0", "r", true), {next_x28});
+
+        if (auto next = call.getInsertionPointAfterDef()) {
+            IRBuilder<NoFolder> after(call.getParent(), *next);
+            after.CreateCall(write_x28_ty, InlineAsm::get(write_x28_ty, "mov x28, $0", "r", true), {saved_x28});
+        }
+    }
+
+    PreservedAnalyses run(Module &m, ModuleAnalysisManager &) {
+        GlobalVariable *base_global = get_guest_base_global(m);
+        share(m, base_global);
+        reach(m, base_global);
+        later(m);
+        for (Function &f : m) {
+            widths(f);
+            reserve_x27_x28(f);
+        }
+        for (Function &f : m) {
+            if (f.isDeclaration() || f.getName().starts_with("h2_mac_share"))
+                continue;
+            SmallVector<Instruction *, 64> all;
+            for (BasicBlock &block : f)
+                for (Instruction &at : block)
+                    all.push_back(&at);
+            IRBuilder<NoFolder> entry(&f.getEntryBlock(), f.getEntryBlock().getFirstInsertionPt());
+            Value *base = entry.CreateLoad(entry.getInt64Ty(), base_global);
+            /* Replace any leftover upstream hardcoded 1 TiB GUEST_BIAS constant (e.g. operators.h)
+               with the dynamic h2_guest_base loaded at function entry. */
+            constexpr uint64_t legacy_bias = 0x10000000000ULL;
+            for (Instruction *one : all) {
+                for (unsigned i = 0; i < one->getNumOperands(); ++i) {
+                    if (auto *ci = dyn_cast<ConstantInt>(one->getOperand(i))) {
+                        if (ci->getBitWidth() == 64 && ci->getZExtValue() == legacy_bias)
+                            one->setOperand(i, base);
+                    }
+                }
+            }
+            Moved moved{f, base};
+            for (Instruction *one : all) {
+                Instruction &at = *one;
+                if (isa<LoadInst>(at))
+                    access(moved, at.getOperandUse(LoadInst::getPointerOperandIndex()));
+                else if (isa<StoreInst>(at))
+                    access(moved, at.getOperandUse(StoreInst::getPointerOperandIndex()));
+                else if (isa<AtomicRMWInst>(at))
+                    access(moved, at.getOperandUse(AtomicRMWInst::getPointerOperandIndex()));
+                else if (isa<AtomicCmpXchgInst>(at))
+                    access(moved, at.getOperandUse(AtomicCmpXchgInst::getPointerOperandIndex()));
+                else if (auto *mem = dyn_cast<MemIntrinsic>(&at)) {
+                    access(moved, mem->getArgOperandUse(0));
+                    if (isa<MemTransferInst>(mem))
+                        access(moved, mem->getArgOperandUse(1));
+                } else if (auto *call = dyn_cast<CallBase>(&at)) {
+                    if (call->isInlineAsm() || isa<IntrinsicInst>(call))
+                        continue;
+                    Function *direct = dyn_cast<Function>(call->getCalledOperand()->stripPointerCasts());
+                    bool handle = direct && (direct->getName() == "dlsym" || direct->getName() == "dlclose");
+                    if (!direct || (direct->isDeclaration() && !direct->getName().starts_with("port_") &&
+                                    !direct->getName().starts_with("h2_")))
+                        for (unsigned i = handle ? 1 : 0; i < call->arg_size(); ++i)
+                            operand(at, base, call->getArgOperandUse(i), least_address);
+                    if (!direct) {
+                        call->removeRetAttr(Attribute::ZExt);
+                        call->removeRetAttr(Attribute::SExt);
+                        rewrite_indirect_call(m, *call, base);
+                    }
+                }
+            }
+        }
+        for (Function &f : m)
+            if (!f.isDeclaration() && verifyFunction(f, &errs()))
+                report_fatal_error("h2-host-bias: the pass left a function that is not right");
+        return PreservedAnalyses::none();
+    }
+
+    static bool isRequired() { return true; }
+};
+} // namespace
+
+extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
+    return {LLVM_PLUGIN_API_VERSION, "h2-host-bias", "1", [](PassBuilder &pb) {
+        pb.registerOptimizerLastEPCallback(
+            [](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) {
+                passes.addPass(H2HostBiasPass());
+            });
+    }};
+}

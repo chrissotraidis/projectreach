@@ -1,0 +1,33 @@
+# HaloPad + Halo 2 Goal-Loop Journal
+
+## 2026-12-28 — H0, H1, H2 (build), H3, H4, H5/H9 (AOT zero-JIT engine build)
+
+- **Milestones:** H0, H1, H2 (build), H3, H4, H5 (in progress), H6/H9/H11 (docs)
+- **Hypothesis:** Installing Homebrew `llvm`, `lld`, `llvm@22`, `lld@22`, and `molten-vk` enables the CE Mac baseline build and upstream Halo 2 Mac build while H1 (source pin), H3 (disc importer), H4 (3-card picker & shell), and H5/H9 (single-process AOT zero-JIT engine) proceed cleanly in parallel while waiting for Chris's retail Halo 2 disc in `ref/`.
+- **Commands & results:**
+  - `brew install llvm lld molten-vk && brew install llvm@22 lld@22` -> PASS (`llvm 23.1.8`, `lld 23.1.8`, `llvm@22 22.1.8`, `lld@22 22.1.8`, `molten-vk 1.4.2`).
+  - `/opt/homebrew/bin/python3 -m unittest discover -s tests -p 'test_xbox_*.py'` -> PASS (`494 tests, OK, skipped=6`).
+  - `PATH="/opt/homebrew/bin:$PATH" scripts/builder/build.sh --xbox-only --mac --out generated/builder-h0-baseline --zip generated/builder-h0-baseline/HaloPad-mac.zip` -> PASS (`HaloPad.app` built and ad-hoc signed with OpenCE 410 + ANGLE Metal + H3/H4 Halo 2 shell).
+  - `scripts/halo2/fetch-source.sh` (run twice) -> PASS, both returned `d46f161d5a80ff5df42c5ba6e2732237054d2a2a`; `tests/test_halo2_pin.py` -> 3/3 PASS.
+  - `tests/test_xbox_disc_import.py` (18/18 PASS) + `tests/test_halo2_disc_import.py` (4/4 PASS: valid disc, Redump partition offset, exclusive publish, corrupt checksum, zero tail, symlink refusal, 6 distinct rejection messages).
+  - `tests/test_halo2_picker.py` -> 2/2 PASS (Mac Catalyst `halo2_launch_paths_test.m` 12/12 checks PASS, 3-card picker verified, CE untouched).
+  - Upstream H2 Mac reference build (`port/macos/test/run.sh`, `link_pc.sh`, `link_game.py`, `build_host.py`, `bundle.py` with recorded 1-line stub patch `port/patches/halo2-macos-log-back-stub.patch` for missing `_port_player_log_back` in upstream `d46f161d`) -> PASS (`build/port/macos/Halo 2 Port.app` built, 330/332 functions bound, upstream checkout restored clean).
+  - `scripts/check-repo-safety.sh` -> PASS.
+- **Evidence & docs written:**
+  - `docs/HALO2-PLAN.md`, `docs/HALO2-STATUS.md`, `docs/HALO2-RENDERER.md`, `docs/HALO2-IOS-EXECUTION.md`, `docs/HALO2-LICENSING.md`
+  - `config/halo2-engine.lock.json`, `scripts/halo2/fetch-source.sh`, `port/patches/halo2-macos-log-back-stub.patch`
+  - `port/halo2/h2_xiso.{h,c}`, `port/halo2/h2_ios.h`, `port/ios/HaloPadHalo2.{h,m}`, `port/ios/HaloPadXbox.m`
+  - `port/halo2/pass/{h2_reserve_pass.cpp,h2_host_bias.cpp}`, `port/halo2/{h2_memory.s,h2_runtime.s,h2_apple_memory.c,h2_apple_window.m,h2_apple_compat.c,h2_apple_audio.c,h2_no_vertex_jit.c,h2_game_calls.h}`, `scripts/halo2/{translate.py,build-apple.py}`
+- **Next step:** Finish `scripts/halo2/build-apple.py --mac` (currently compiling guest objects), run `tests/test_halo2_no_jit.py`, commit our verified H1/H3/H4/H5-foundation milestone checkpoint locally on `codex/halopad-halo2`, and build the iOS Simulator `libhalopad-halo2.a` as well — then immediately run H2, H5, H6, H7, H8, H9, H10 as soon as Chris's retail Halo 2 disc appears in `ref/`.
+
+## 2026-12-28 (iteration 2) — H5 / H6 / H9 AOT Engine Build, Runtime Bring-up & Multi-SDK Verification
+
+- **Milestones:** H5 (engine build + Catalyst runtime smoke), H6 (MoltenVK multi-platform), H9 (Simulator & Device builds + no-JIT audit), H11 (draft release notes & player guide)
+- **Hypothesis:** Fixing the 4 bugs uncovered during first-run bring-up (`h2_host_bias.cpp` dominance order, MSVC-mangled assembly symbol quoting and nested-`<...>+0x...` `adrp` offset parsing in `scripts/halo2/translate.py`, guest-window pthread stack + data-only Mach-O mirroring in `h2_apple_memory.c`/`h2_apple_window.m`, and dynamic `GUEST_BIAS` override in `h2_game_calls.h`/`h2_host_bias.cpp`) will allow the single-process zero-JIT Halo 2 engine to boot `port_low_main`, initialize DirectSound and virtual Xbox drives, and present live MoltenVK -> Metal frames inside sandboxed Mac Catalyst `HaloPad.app`, and compile cleanly for `iphonesimulator` and `iphoneos`.
+- **Commands & results:**
+  - `/opt/homebrew/bin/python3 scripts/halo2/build-apple.py --mac --jobs 6`, `--simulator --reuse-guest --jobs 6`, `--device --reuse-guest --jobs 6` -> **PASS** (`libhalopad-halo2.a` 21 MiB, `1,131,107` translated instructions, `330/332` host imports bound on all 3 Apple SDKs).
+  - `nm -A -u ref/halo2-build/out/maccatalyst/libhalopad-halo2.a` -> **PASS** (`0` `sys_icache_invalidate`, `0` `execv`/`execve`/`fork`; single `mprotect` reference is `h2_apple_memory.c` setting `.rodata` strictly `PROT_READ`).
+  - `PATH="/opt/homebrew/bin:$PATH" scripts/builder/build.sh --xbox-only --mac --out generated/builder-h5 --zip generated/builder-h5/HaloPad-mac.zip` -> **PASS** (`HaloPad.app` links both OpenCE 410 + `libhalopad-halo2.a` + `libMoltenVK.dylib`, `codesign --verify --deep --strict` PASS).
+  - Sandboxed Mac Catalyst runtime smoke test (`HALOPAD_ENGINE=halo2 H2_FRAME_DUMP=.../frame.ppm`) -> **PASS** (`STILL_ALIVE`, reserved 4 GiB window at `0x7000000000` with zero `PROT_EXEC`, loaded 4 data-only segments, ran all 57 translated guest constructors, entered `port_low_main` at `0x205400d0`, initialized `save/{n,u,z}`, presented 900 KB 640×480 BGRA8 frame via MoltenVK + `H2MetalView` at ~7 ms/frame).
+  - CE gate: `/opt/homebrew/bin/python3 -m unittest tests/test_xbox_only_package.py` (fixed `halo2_linked` guard in `scripts/build-ios-app.py`) -> **PASS** (all 494 `test_xbox_*.py` + all 11 `test_halo2_*.py` PASS); `scripts/check-repo-safety.sh` -> **PASS**.
+- **Next step:** Finish iOS Simulator `HaloPad.app` build, verify 3-card picker + Halo 2 zero-JIT startup on iPad Pro Simulator via T3 Code `device_*` tools, commit local checkpoint on `codex/halopad-halo2`, and run real disc milestones (`H2`, `H5`–`H10`) as soon as Chris's retail Halo 2 disc arrives in `ref/`.
