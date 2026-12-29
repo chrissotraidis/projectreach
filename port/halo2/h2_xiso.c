@@ -396,6 +396,19 @@ int h2_extract_disc_with_xbe_sha256(const char *image_path, const char *destinat
 	int open_rc = xg_xiso_open_volume(file, (uint64_t)info.st_size, &vol);
 	if (open_rc == -1)
 	{
+		uint8_t pvd[80];
+		if (xg_xiso_read_at(file, 0x8000, pvd, sizeof(pvd)) && pvd[0] == 1 && !memcmp(pvd + 1, "CD001", 5))
+		{
+			char vol_id[33];
+			memcpy(vol_id, pvd + 40, 32);
+			vol_id[32] = '\0';
+			if (strstr(vol_id, "HALO 2") || strstr(vol_id, "HALO2"))
+			{
+				snprintf(error, error_size,
+					"This is Halo 2 for Windows/PC (ISO 9660), not an original Xbox Halo 2 disc image. Use your original Xbox (2004) retail Halo 2 disc.");
+				goto done;
+			}
+		}
 		snprintf(error, error_size, "This is not an Xbox disc image.");
 		goto done;
 	}
