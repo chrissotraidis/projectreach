@@ -42,3 +42,19 @@
   - Built iOS Simulator OpenCE 410 (`scripts/xbox/build-ios.sh`) and packaged full iOS Simulator `HaloPad.app` (`scripts/build-ios-app.py --xbox-only`) with `libhalopad-halo2.a` (21 MiB) + `data/halo2/halo2_guest.elf` (7.3 MiB) + `Frameworks/MoltenVK.framework` (9.5 MiB) -> **PASS**; installed on `iPad Pro 13-inch (M5)` Simulator (`HaloPad.log` confirmed clean startup).
   - `/opt/homebrew/bin/python3 -m unittest discover -s tests -p 'test_halo2_*.py'` -> **11/11 PASS**; `scripts/check-repo-safety.sh` -> **PASS**.
 - **Next step:** Waiting on Chris's retail Halo 2 disc image in `ref/` to run real-disc milestones (`H2` reference menu, `H5` HaloPad Mac menu, `H6` H2-vs-H5 screenshot parity, `H7` campaign + audio + input, `H8` saves, `H9`/`H10` iPad & iPhone Simulator boot/import/campaign).
+
+## 2026-12-29 (iteration 4) — Live iPad Pro & iPhone 17 Pro Simulator Testing + Picker Layout Fixes
+
+- **Milestones:** H4 (visual Simulator QA & polish), H9 (live zero-JIT AOT + MoltenVK.framework boot on iPad & iPhone Simulators), H10 (iPad & iPhone Simulator overlay, menu, background/return)
+- **Findings & fixes:**
+  - Visual inspection of the 3-card picker on portrait `iPad Pro 13-inch (M5)` caught truncation on `"Halo Custom Edition"` and the CE graphics caption, plus 2-line wrapping of the `"XBOX · EXPERIMENTAL"` badge pill next to `"LAST PLAYED"`.
+  - Fixed in `port/ios/HaloPadXbox.m`: raised 3-card horizontal threshold to `1080 pt` (spacious vertical stack on portrait iPad & iPhone, 3-column horizontal on landscape iPad & Mac Catalyst), added `UILayoutPriorityRequired` vertical compression resistance on card labels and graphics note, and pinned `chooser_pill` to single-line with required horizontal compression resistance.
+- **Commands & observed evidence:**
+  - Built & installed iOS Simulator `HaloPad.app` (OpenCE 410 + `libhalopad-halo2.a` + `MoltenVK.framework`) on **iPad Pro 13-inch (M5)** (`D80E9862-C29A-4D69-B8E5-D81D396C17D5`) and **iPhone 17 Pro** (`7E8E357A-30DD-4EB3-B8C7-83BB555E67B7`).
+  - Verified live via T3 Code `device_*` tools & `agent-device` on **both** iPad Pro and iPhone 17 Pro Simulators:
+    - 3-card edition picker (`Halo Custom Edition`, `Halo: Combat Evolved`, `Halo 2`), `About These Builds`, `Add Your Halo 2 Disc` import screen, and `‹ Editions` return.
+    - Live zero-JIT AOT Halo 2 boot (`HaloPad.log`: `reserved 4 GiB guest window at 0x7000000000 (no PROT_EXEC, no JIT)`, `loaded 4 data-only segments (0 PROT_EXEC)`, `running 57 guest constructors`, `entering Halo 2 port_low_main at guest 0x205400d0`, created `Documents/Halo 2/save/{n,u,z}`).
+    - Real original Xbox Halo 2 NV2A rendering via `MoltenVK.framework` → Metal (observed Xbox font + `(A)` button prompt rendered live on both iPad and iPhone Simulators), full `HPOverlay` touch controls (`MOVE`, `LOOK`, `FIRE`, `THROW`, `NADE`, `LIGHT`, `CROUCH`, `ZOOM`, `X RELOAD`, `X USE`, `B MELEE`, `Y SWAP`, `A JUMP`), `⋯` menu (`About HaloPad`, `Switch Edition`), and clean background (`Home`) + foreground return.
+    - Saved screenshots in `docs/artifacts/2026-12-29/halo2/{H4,H9,H10}/`.
+  - `/opt/homebrew/bin/python3 -m unittest discover -s tests -p 'test_halo2_*.py'` -> **11/11 PASS**.
+- **Next step:** Finish fresh Mac Catalyst `HaloPad.app` rebuild (`scripts/builder/build.sh --xbox-only --mac`), run CE gate + safety check, commit locally on `codex/halopad-halo2`, and wait for Chris's retail Halo 2 disc image in `ref/` to run real-disc H2/H5/H6/H7/H8/H9/H10 gameplay verification.

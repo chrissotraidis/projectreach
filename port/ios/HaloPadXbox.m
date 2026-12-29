@@ -693,6 +693,9 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 {
 	UILabel *label = chooser_label(text, UIFontTextStyleCaption1, UIFontWeightBold, color);
 	UIView *pill = [UIView new];
+	label.numberOfLines = 1;
+	[label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	[pill setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 	label.translatesAutoresizingMaskIntoConstraints = NO;
 	pill.backgroundColor = [color colorWithAlphaComponent:0.14];
 	pill.layer.cornerRadius = 10;
@@ -744,12 +747,14 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 	statusRow.spacing = 8;
 	statusRow.alignment = UIStackViewAlignmentCenter;
 
+	UILabel *titleLabel = chooser_label(title, UIFontTextStyleTitle1, UIFontWeightBold, UIColor.whiteColor);
+	UILabel *versionLabel = chooser_label(version, UIFontTextStyleSubheadline, UIFontWeightMedium, accent);
+	UILabel *aboutLabel = chooser_label(about, UIFontTextStyleBody, UIFontWeightRegular, muted);
+	[titleLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+	[versionLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+	[aboutLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 	info = [[UIStackView alloc] initWithArrangedSubviews:@[
-		header,
-		chooser_label(title, UIFontTextStyleTitle1, UIFontWeightBold, UIColor.whiteColor),
-		chooser_label(version, UIFontTextStyleSubheadline, UIFontWeightMedium, accent),
-		chooser_label(about, UIFontTextStyleBody, UIFontWeightRegular, muted),
-		statusRow ]];
+		header, titleLabel, versionLabel, aboutLabel, statusRow ]];
 	info.axis = UILayoutConstraintAxisVertical;
 	info.spacing = 10;
 	[info setCustomSpacing:18 afterView:header];
@@ -811,6 +816,7 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 	UILabel *caption = chooser_label(@"Graphics", UIFontTextStyleFootnote, UIFontWeightSemibold, [UIColor colorWithWhite:0.72 alpha:1]);
 	UILabel *note = chooser_label(@"Sharper renders at twice the resolution with 4× texture filtering and needs more GPU power.",
 		UIFontTextStyleCaption1, UIFontWeightRegular, [UIColor colorWithWhite:0.72 alpha:1]);
+	[note setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 	UIStackView *stack;
 	choice.selectedSegmentIndex = HPXboxSharperSelected(NSUserDefaults.standardUserDefaults) ? 1 : 0;
 	choice.accessibilityIdentifier = @"engine.xbox.quality";
@@ -985,7 +991,7 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 - (void)viewDidLayoutSubviews
 {
 	[super viewDidLayoutSubviews];
-	CGFloat threshold = cards.arrangedSubviews.count > 2 ? 860 : 700;
+	CGFloat threshold = cards.arrangedSubviews.count > 2 ? 1080 : 700;
 	BOOL narrow = self.view.bounds.size.width < threshold || UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
 	cards.distribution = narrow ? UIStackViewDistributionFill : UIStackViewDistributionFillEqually;
 	cards.axis = narrow ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;

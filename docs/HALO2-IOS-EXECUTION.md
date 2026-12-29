@@ -45,4 +45,9 @@ HaloPad uses the **same AOT base-register architecture** proven in OpenCE (`scri
   - `reserved 4 GiB guest window at 0x7000000000 (no PROT_EXEC, no JIT)`
   - `loaded 4 data-only segments (0 PROT_EXEC); entry=0x205400d0 ctors=0x20554000..0x205540e4`
   - `running 57 guest constructors` -> `entering Halo 2 port_low_main` -> live MoltenVK -> Metal 640×480 frame presented (`frame.ppm` 900 KB).
-- [ ] iPad Simulator boots Halo 2 to its main menu using `libhalopad-halo2.a` (screenshot + log evidence in `docs/artifacts/<date>/halo2/H9/`).
+- [x] Runtime logs & live screenshots on **iPad Pro 13-inch (M5)** and **iPhone 17 Pro** Simulators (`HaloPad.app` with `MoltenVK.framework`) confirm:
+  - `reserved 4 GiB guest window at 0x7000000000 (no PROT_EXEC, no JIT)`
+  - `loaded 4 data-only segments (0 PROT_EXEC); entry=0x205400d0 ctors=0x20554000..0x205540e4`
+  - `running 57 guest constructors` -> `entering Halo 2 port_low_main at guest 0x205400d0`
+  - Live original Xbox Halo 2 NV2A rendering via `MoltenVK.framework` → Metal (`docs/artifacts/2026-12-29/halo2/H9/ipad-halo2-no-jit-overlay.png` and `docs/artifacts/2026-12-29/halo2/H10/iphone-halo2-no-jit-overlay.png`), `HPOverlay` touch controls, `⋯` menu, and background/return.
+- [ ] iPad Simulator boots Halo 2 to its real main menu once Chris's retail disc arrives in `ref/`.
