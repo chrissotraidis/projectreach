@@ -245,3 +245,14 @@
   - `HALO2_PORT_VERTEX_CODE=check` across 3 heavy multi-viewport workloads: **9,100,000 blocks (~145.6M vertices), 0 mismatches, 0 fallbacks** (`check_cairo_2p`: 2.6M, `check_coag_4p`: 3.1M, `check_waterworks_4p`: 3.4M).
   - Warm-cache interleaved A-B-A-B on Cairo Station 2P Co-op: Loop 5 `vtx=3.48ms` (`12,765` tris), `cpu=12.18ms` → Loop 6 `vtx=3.47ms` (`13,004` tris, **-2.2%** per triangle), `cpu=12.09ms` (**-0.7%**), `30.00 FPS`; `sample` profile showed `h2_step_generic` dropped **-30.6%** (`49 → 34` samples).
   - Unit tests & safety: `test_halo2_*.py` **23/23 PASS**, `test_xbox_*.py` **494/494 PASS**, `scripts/check-repo-safety.sh` **PASS**.
+
+
+## 2026-12-30 — Loop 7 Host-Only Global Elision, Dual-Issue Plan Splitting & Zero-Spill Skinning MAD/MUL (T1–T3)
+- **Changes (`port/halo2/pass/h2_host_bias.cpp`, `port/halo2/h2_no_vertex_jit.c`, `port/ios/HaloPadHalo2.m`, `tests/test_halo2_no_jit.py`):**
+  1. `port/halo2/pass/h2_host_bias.cpp`: Added module-level fixed-point `find_host_only_globals()` plus `PHI`/`Select` host-root propagation (`is_host_or_null_rec`) and libc allocator recognition (`malloc`/`calloc`/`realloc`/`strdup`/`aligned_alloc`/`mmap`). Cut `lsr #32` host-bias checks in `port__graphics__graphics_triangles_named.o` by **-72.5%** (`200 → 55`, shrinking `_port_assemble_named` by `-591` instructions / `-12.9%`) and in `port__graphics__graphics_vulkan.o` (`453 → 374`).
+  2. `port/halo2/h2_no_vertex_jit.c`: Added hazard-checked dual-issue non-indexed plan splitting (`h2_try_split_dual_issue`), commutative `a_unswizzled` routing into `H2_OP_DOT{4,3}_IDX_B`, and a compact zero-spill `vmulq_laneq_f32` fast path (`H2_LANE_COMP`) for unswizzled bone-skinning `MAD`/`MUL` inside `h2_step_indexed_fast`.
+  3. `port/ios/HaloPadHalo2.m`: Added `[self rebuildEngineMenu]` in `overlayDisplayChanged:` so the `Fill Screen` checkmark stays synchronized when toggled from Display Settings.
+- **Verification & Evidence (`docs/artifacts/2026-12-30/halo2-loop7/`):**
+  - `HALO2_PORT_VERTEX_CODE=check` across 3 heavy multi-viewport workloads: **9,400,000 blocks (~150.4M vertices), 0 mismatches, 0 fallbacks** (`check_cairo_2p`: 2.6M, `check_coag_4p`: 3.4M, `check_waterworks_4p`: 3.4M).
+  - 8-second `sample` CPU profile on Cairo Station 2P Co-op: `h2_step_generic` dropped **`34 → <5` samples** (eliminated from top profile!), `h2_step_indexed_fast` dropped **`65 → 48` (-26.2%)**, `port_assemble_named` dropped **`100 → 90` (-10.0%)**, `port_vk_draw_done` dropped **`33 → 27` (-18.2%)**, total vertex engine samples dropped **`335 → 300` (-10.4%)**; warm-cache median `vtx` **`3.15 → 3.13 ms`** (`L7_B1` `2.67 ms`) at `30.00 FPS`.
+  - Unit tests & safety: `test_halo2_*.py` **24/24 PASS**, `test_xbox_*.py` **494/494 PASS**, `scripts/check-repo-safety.sh` **PASS**.

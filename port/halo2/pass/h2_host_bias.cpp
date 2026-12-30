@@ -13,6 +13,7 @@
  *      while keeping direct/host calls (MoltenVK, CoreAudio, FFmpeg) untouched.
  */
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
@@ -142,6 +143,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         Function &f;
         GlobalVariable *base_global;
         const SmallPtrSetImpl<const Value *> &known_biased;
+        const DenseSet<const GlobalVariable *> &host_globals;
         Value *base = nullptr;
         DenseMap<Value *, Value *> done{};
 
@@ -162,7 +164,44 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                 return false;
             StringRef n = callee->getName();
             return n == "port_mac_malloc" || n == "port_mac_calloc" || n == "port_mac_realloc" ||
-                   n == "port_mac_strdup" || n == "window_alloc" || n == "window_pages";
+                   n == "port_mac_strdup" || n == "window_alloc" || n == "window_pages" ||
+                   n == "malloc" || n == "calloc" || n == "realloc" || n == "strdup" ||
+                   n == "aligned_alloc" || n == "mmap";
+        }
+
+        static bool is_host_or_null_rec(const Value *v,
+                                        const DenseSet<const GlobalVariable *> &host_globals,
+                                        const SmallPtrSetImpl<const Value *> &known_biased,
+                                        SmallPtrSetImpl<const Value *> &vis, unsigned depth) {
+            if (!v || depth > 12)
+                return false;
+            if (!vis.insert(v).second)
+                return true;
+            if (isa<ConstantPointerNull>(v) || isa<UndefValue>(v) || isa<AllocaInst>(v) ||
+                isa<GlobalValue>(v) || known_biased.count(v) || is_biased_allocator_call(v))
+                return true;
+            if (auto *ld = dyn_cast<LoadInst>(v)) {
+                if (auto *gv = dyn_cast<GlobalVariable>(ld->getPointerOperand()))
+                    return host_globals.count(gv) != 0;
+                return false;
+            }
+            if (auto *op = dyn_cast<Operator>(v)) {
+                if (op->getOpcode() == Instruction::GetElementPtr ||
+                    op->getOpcode() == Instruction::BitCast)
+                    return is_host_or_null_rec(op->getOperand(0), host_globals, known_biased, vis, depth + 1);
+            }
+            if (auto *sel = dyn_cast<SelectInst>(v))
+                return is_host_or_null_rec(sel->getTrueValue(), host_globals, known_biased, vis, depth + 1) &&
+                       is_host_or_null_rec(sel->getFalseValue(), host_globals, known_biased, vis, depth + 1);
+            if (auto *phi = dyn_cast<PHINode>(v)) {
+                if (phi->getNumIncomingValues() == 0)
+                    return false;
+                for (const Value *inc : phi->incoming_values())
+                    if (!is_host_or_null_rec(inc, host_globals, known_biased, vis, depth + 1))
+                        return false;
+                return true;
+            }
+            return false;
         }
 
         bool is_known_host_root(const Value *pointer) const {
@@ -170,21 +209,8 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             if (isa<AllocaInst>(root) || isa<GlobalValue>(root) || known_biased.count(root) ||
                 is_biased_allocator_call(root))
                 return true;
-            const Value *cur = pointer;
-            for (unsigned depth = 0; depth < 8; ++depth) {
-                if (isa<AllocaInst>(cur) || isa<GlobalValue>(cur) || known_biased.count(cur) ||
-                    is_biased_allocator_call(cur))
-                    return true;
-                if (auto *op = dyn_cast<Operator>(cur)) {
-                    if (op->getOpcode() == Instruction::GetElementPtr ||
-                        op->getOpcode() == Instruction::BitCast) {
-                        cur = op->getOperand(0);
-                        continue;
-                    }
-                }
-                break;
-            }
-            return false;
+            SmallPtrSet<const Value *, 16> vis;
+            return is_host_or_null_rec(pointer, host_globals, known_biased, vis, 0);
         }
 
         static Value *translate_if_in_range(IRBuilder<NoFolder> &b, Value *base, Value *pointer, uint64_t least) {
@@ -452,6 +478,59 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         }
     }
 
+    /* Identify file-local (static) pointer globals whose address never escapes and
+       whose only stored values are NULL, host globals/allocas, or already-biased
+       host allocator results (port_mac_malloc/realloc, libc malloc/realloc, etc.).
+       Every LoadInst from such a global is guaranteed not to hold a 32-bit guest
+       address, eliminating hundreds of redundant inner-loop lsr/cmp/csel checks. */
+    static DenseSet<const GlobalVariable *> find_host_only_globals(
+        Module &m, const SmallPtrSetImpl<const Value *> &known_biased) {
+        DenseSet<const GlobalVariable *> host_globals;
+        for (const GlobalVariable &g : m.globals()) {
+            if (!g.hasLocalLinkage() || g.isDeclaration() || !g.getValueType()->isPointerTy())
+                continue;
+            if (g.hasInitializer()) {
+                const Constant *init = g.getInitializer();
+                if (!isa<ConstantPointerNull>(init) && !isa<UndefValue>(init) && !isa<GlobalValue>(init))
+                    continue;
+            }
+            bool only_load_store = true;
+            for (const User *u : g.users()) {
+                if (isa<LoadInst>(u))
+                    continue;
+                if (auto *st = dyn_cast<StoreInst>(u)) {
+                    if (st->getPointerOperand() == &g && st->getValueOperand() != &g)
+                        continue;
+                }
+                only_load_store = false;
+                break;
+            }
+            if (only_load_store)
+                host_globals.insert(&g);
+        }
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            SmallVector<const GlobalVariable *, 16> drop;
+            for (const GlobalVariable *gv : host_globals) {
+                for (const User *u : gv->users()) {
+                    if (auto *st = dyn_cast<StoreInst>(u)) {
+                        SmallPtrSet<const Value *, 16> vis;
+                        if (!Moved::is_host_or_null_rec(st->getValueOperand(), host_globals, known_biased, vis, 0)) {
+                            drop.push_back(gv);
+                            break;
+                        }
+                    }
+                }
+            }
+            for (const GlobalVariable *gv : drop) {
+                host_globals.erase(gv);
+                changed = true;
+            }
+        }
+        return host_globals;
+    }
+
     PreservedAnalyses run(Module &m, ModuleAnalysisManager &) {
         GlobalVariable *base_global = get_guest_base_global(m);
         DenseMap<Function *, Value *> fn_base;
@@ -459,6 +538,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         share(m, base_global, fn_base, known_biased);
         reach(m, base_global, fn_base, known_biased);
         later(m);
+        DenseSet<const GlobalVariable *> host_globals = find_host_only_globals(m, known_biased);
         for (Function &f : m) {
             widths(f);
             reserve_x27_x28(f);
@@ -470,7 +550,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             for (BasicBlock &block : f)
                 for (Instruction &at : block)
                     all.push_back(&at);
-            Moved moved{f, base_global, known_biased, fn_base.lookup(&f)};
+            Moved moved{f, base_global, known_biased, host_globals, fn_base.lookup(&f)};
             /* Replace any leftover upstream hardcoded 1 TiB GUEST_BIAS constant (e.g. operators.h)
                with the dynamic h2_guest_base loaded lazily at function entry. */
             constexpr uint64_t legacy_bias = 0x10000000000ULL;

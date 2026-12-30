@@ -130,6 +130,18 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         self.assertIn('H2_OP_DOT3_REG', vjit_c)
         self.assertIn('H2_OP_DOT4_REG', vjit_c)
 
+    def test_loop7_host_only_globals_dual_issue_split_and_menu_sync(self):
+        bias_cpp = (PORT_H2 / 'pass/h2_host_bias.cpp').read_text()
+        self.assertIn('find_host_only_globals', bias_cpp)
+        self.assertIn('is_host_or_null_rec', bias_cpp)
+        vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
+        self.assertIn('h2_try_split_dual_issue', vjit_c)
+        self.assertIn('H2_LANE_COMP', vjit_c)
+        h2_m = (ROOT / 'port/ios/HaloPadHalo2.m').read_text()
+        self.assertIn('overlayDisplayChanged:(HPOverlay *)overlay', h2_m)
+        idx = h2_m.index('overlayDisplayChanged:(HPOverlay *)overlay')
+        self.assertIn('[self rebuildEngineMenu];', h2_m[idx:idx + 220])
+
     def test_bundled_ffmpeg_has_no_jit_or_homebrew_deps(self):
         import subprocess
         ff_root = ROOT / 'ref/halo2-build/ffmpeg/out'

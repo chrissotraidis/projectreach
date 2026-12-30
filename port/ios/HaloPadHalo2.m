@@ -601,6 +601,7 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	(void)overlay;
 	if (h2_ios_set_fill_screen)
 		h2_ios_set_fill_screen(HPHalo2FillScreenEnabled() ? 1 : 0);
+	[self rebuildEngineMenu];
 }
 - (void)overlayRequestsKeyboard:(HPOverlay *)overlay { (void)overlay; }
 

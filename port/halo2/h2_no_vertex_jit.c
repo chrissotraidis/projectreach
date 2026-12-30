@@ -93,7 +93,7 @@ struct h2_fast_step {
 };
 
 #define H2_PLAN_CACHE_SLOTS 128
-#define H2_MAX_PLAN_STEPS (PORT_PROGRAM_SLOTS * 3 + 2)
+#define H2_MAX_PLAN_STEPS (PORT_PROGRAM_SLOTS * 4 + 2)
 
 struct h2_cached_plan {
     int valid;
@@ -226,6 +226,204 @@ static int h2_has_cross_comp_alias(struct port_row_step const *s, uint8_t cw, ui
     return 0;
 }
 
+static void h2_init_fast_step(struct h2_fast_step *f, struct port_row_step const *s, uint8_t cw)
+{
+    memset(f, 0, sizeof(*f));
+    for (int i = 0; i < 4; i++) {
+        f->a[i] = s->a[i];
+        f->b[i] = s->b[i];
+        f->c[i] = s->c[i];
+    }
+    f->const_index = (int32_t)s->constant_index;
+    f->vop = s->vector_op;
+    f->sop = s->scalar_op;
+    f->vmask = s->vector_mask;
+    f->smask = s->scalar_mask;
+    f->omask = s->output_mask;
+    f->vparts = s->vector_parts;
+    f->sparts = s->scalar_parts;
+    f->vrow = s->vector_row;
+    f->srow = s->scalar_row;
+    f->orow = s->output_row;
+    f->dst_row0 = 0xFF;
+    f->dst_row1 = 0xFF;
+    f->out_from_scalar = s->output_from_scalar;
+    f->constant_mode = s->constant;
+    if (h2_sign_is_neg(s->sign[0])) f->neg_mask |= 1;
+    if (h2_sign_is_neg(s->sign[1])) f->neg_mask |= 2;
+    if (h2_sign_is_neg(s->sign[2])) f->neg_mask |= 4;
+    f->const_which = cw;
+    f->op = H2_OP_GENERIC;
+}
+
+static void h2_classify_non_indexed(struct h2_fast_step *f, struct port_row_step const *s, uint8_t cw)
+{
+    if (s->vector_op == PORT_VECTOR_ADDRESS && s->scalar_parts == 0 &&
+        s->vector_mask == 0 && s->output_mask == 0) {
+        if (cw & 1)
+            f->a[0] = (uint16_t)((s->a[0] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+        f->op = H2_OP_ADDRESS;
+    } else if (s->vector_op != PORT_VECTOR_NONE && s->scalar_parts == 0 && s->vector_parts != 0) {
+        int is_dot = (s->vector_op == PORT_VECTOR_DOT4 ||
+                      s->vector_op == PORT_VECTOR_DOT3 ||
+                      s->vector_op == PORT_VECTOR_DOT_POINT);
+        if (is_dot) {
+            int vc = s->vector_mask ? h2_single_mask_comp(s->vector_mask) : -2;
+            int oc = s->output_mask ? h2_single_mask_comp(s->output_mask) : -2;
+            int b_unswizzled = (cw == 2) &&
+                s->b[0] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 0) &&
+                s->b[1] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 1) &&
+                s->b[2] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 2) &&
+                (s->vector_op == PORT_VECTOR_DOT3 || s->b[3] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 3));
+            if (b_unswizzled && !(f->neg_mask & 1) && vc != -1 && oc != -1 && (vc >= 0 || oc >= 0)) {
+                if (vc >= 0) {
+                    f->dst_row0 = (uint8_t)(s->vector_row + vc);
+                    if (oc >= 0) f->dst_row1 = (uint8_t)(s->output_row + oc);
+                } else {
+                    f->dst_row0 = (uint8_t)(s->output_row + oc);
+                }
+                f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_CONST_B :
+                        (s->vector_op == PORT_VECTOR_DOT3) ? H2_OP_DOT3_CONST_B :
+                                                             H2_OP_DPH_CONST_B;
+            } else if ((cw & 3) == 0 && (f->neg_mask & 3) == 0 &&
+                       (s->vector_op == PORT_VECTOR_DOT3 || s->vector_op == PORT_VECTOR_DOT4)) {
+                f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_REG : H2_OP_DOT3_REG;
+            } else {
+                f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4 :
+                        (s->vector_op == PORT_VECTOR_DOT3) ? H2_OP_DOT3 :
+                                                             H2_OP_DPH;
+                if (cw & 1) for (int i = 0; i < 4; i++) f->a[i] = (uint16_t)((s->a[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+                if (cw & 2) for (int i = 0; i < 4; i++) f->b[i] = (uint16_t)((s->b[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+            }
+        } else {
+            uint8_t reads_mask = 0;
+            if (s->vector_op == PORT_VECTOR_MULTIPLY_ADD) reads_mask = 7;
+            else if (s->vector_op == PORT_VECTOR_MULTIPLY || s->vector_op == PORT_VECTOR_LEAST ||
+                     s->vector_op == PORT_VECTOR_MOST || s->vector_op == PORT_VECTOR_BELOW ||
+                     s->vector_op == PORT_VECTOR_NOT_BELOW) reads_mask = 3;
+            else if (s->vector_op == PORT_VECTOR_ADD) reads_mask = 5;
+            else if (s->vector_op == PORT_VECTOR_MOVE) reads_mask = 1;
+
+            if (reads_mask && !h2_has_cross_comp_alias(s, cw, reads_mask)) {
+                if (cw & 1) for (int i = 0; i < 4; i++) f->a[i] = (uint16_t)((s->a[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+                if (cw & 2) for (int i = 0; i < 4; i++) f->b[i] = (uint16_t)((s->b[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+                if (cw & 4) for (int i = 0; i < 4; i++) f->c[i] = (uint16_t)((s->c[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+                if (s->vector_op == PORT_VECTOR_MULTIPLY_ADD)
+                    f->op = ((cw & 7) == 0 && (f->neg_mask & 7) == 0) ? H2_OP_MAD_REG : H2_OP_MAD_CONST;
+                else if (s->vector_op == PORT_VECTOR_MULTIPLY)
+                    f->op = ((cw & 3) == 0 && (f->neg_mask & 3) == 0) ? H2_OP_MUL_REG : H2_OP_MUL_CONST;
+                else if (s->vector_op == PORT_VECTOR_ADD)
+                    f->op = ((cw & 5) == 0 && (f->neg_mask & 5) == 0) ? H2_OP_ADD_REG : H2_OP_ADD_CONST;
+                else if (s->vector_op == PORT_VECTOR_MOVE)
+                    f->op = H2_OP_MOV_FAST;
+                else
+                    f->op = H2_OP_COMPARE;
+            }
+        }
+    } else if (s->vector_op == PORT_VECTOR_NONE && s->scalar_parts != 0 &&
+               s->scalar_op >= PORT_SCALAR_MOVE && s->scalar_op <= PORT_SCALAR_OVER_ROOT) {
+        int sc_alias = 0;
+        if (s->scalar_op == PORT_SCALAR_MOVE && !(cw & 4)) {
+            for (int i = 0; i < 4; i++) {
+                uint16_t w0 = (s->scalar_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->scalar_row + i) : 0xFFFFu;
+                uint16_t w1 = (s->output_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->output_row + i) : 0xFFFFu;
+                for (int j = i + 1; j < 4; j++)
+                    if ((s->scalar_parts & (8u >> j)) && (s->c[j] == w0 || s->c[j] == w1))
+                        sc_alias = 1;
+            }
+        }
+        if (!sc_alias) {
+            if (cw & 4) for (int i = 0; i < 4; i++) f->c[i] = (uint16_t)((s->c[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+            f->op = H2_OP_SCALAR_FAST;
+        }
+    }
+}
+
+/* Split a non-indexed dual-issue step (vector op + scalar op in the same NV2A slot)
+   into two fast plan steps when their read/write sets allow a hazard-free serial order. */
+static int h2_try_split_dual_issue(struct h2_fast_step *out0, struct h2_fast_step *out1,
+                                   struct port_row_step const *s, uint8_t cw)
+{
+    if (s->constant == 2 || s->vector_op == PORT_VECTOR_NONE || s->scalar_parts == 0)
+        return 0;
+    if (s->vector_parts == 0 && s->vector_op != PORT_VECTOR_ADDRESS)
+        return 0;
+
+    struct port_row_step vs = *s;
+    vs.scalar_op = PORT_SCALAR_NONE;
+    vs.scalar_mask = 0;
+    vs.scalar_parts = 0;
+    if (s->output_from_scalar) {
+        vs.output_mask = 0;
+        vs.output_from_scalar = 0;
+    }
+
+    struct port_row_step ss = *s;
+    ss.vector_op = PORT_VECTOR_NONE;
+    ss.vector_mask = 0;
+    ss.vector_parts = 0;
+    if (!s->output_from_scalar)
+        ss.output_mask = 0;
+
+    uint16_t vw[8], sw[8];
+    int nvw = 0, nsw = 0;
+    for (int i = 0; i < 4; i++) {
+        if (vs.vector_mask & (8u >> i)) vw[nvw++] = (uint16_t)PORT_ROW_PLACE(vs.vector_row + i);
+        if (vs.output_mask & (8u >> i)) vw[nvw++] = (uint16_t)PORT_ROW_PLACE(vs.output_row + i);
+        if (ss.scalar_mask & (8u >> i)) sw[nsw++] = (uint16_t)PORT_ROW_PLACE(ss.scalar_row + i);
+        if (ss.output_mask & (8u >> i)) sw[nsw++] = (uint16_t)PORT_ROW_PLACE(ss.output_row + i);
+    }
+
+    /* Require disjoint write destinations so serial order preserves exact write precedence. */
+    for (int i = 0; i < nvw; i++)
+        for (int j = 0; j < nsw; j++)
+            if (vw[i] == sw[j])
+                return 0;
+
+    int sca_reads_vec = 0;
+    if (!(cw & 4)) {
+        for (int j = 0; j < 4; j++) {
+            if (ss.scalar_op != PORT_SCALAR_MOVE && j > 0)
+                break;
+            for (int i = 0; i < nvw; i++)
+                if (ss.c[j] == vw[i])
+                    sca_reads_vec = 1;
+        }
+    }
+
+    int vec_reads_sca = 0;
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < nsw; i++) {
+            if (!(cw & 1) && vs.a[j] == sw[i]) vec_reads_sca = 1;
+            if (!(cw & 2) && vs.b[j] == sw[i]) vec_reads_sca = 1;
+            if (!(cw & 4) && vs.c[j] == sw[i]) vec_reads_sca = 1;
+        }
+    }
+
+    if (sca_reads_vec && vec_reads_sca)
+        return 0;
+
+    struct h2_fast_step vf, sf;
+    h2_init_fast_step(&vf, &vs, cw);
+    h2_classify_non_indexed(&vf, &vs, cw);
+    if (vf.op == H2_OP_GENERIC)
+        return 0;
+
+    h2_init_fast_step(&sf, &ss, cw);
+    h2_classify_non_indexed(&sf, &ss, cw);
+    if (sf.op == H2_OP_GENERIC)
+        return 0;
+
+    if (!sca_reads_vec) {
+        *out0 = vf;
+        *out1 = sf;
+    } else {
+        *out0 = sf;
+        *out1 = vf;
+    }
+    return 1;
+}
+
 static void h2_compile_plan(struct h2_cached_plan *dst, DWORD const (*words)[4], DWORD steps, uint64_t hash)
 {
     port_program_plan_rows();
@@ -240,42 +438,12 @@ static void h2_compile_plan(struct h2_cached_plan *dst, DWORD const (*words)[4],
     DWORD out_n = 0;
     for (DWORD n = 0; n < steps; n++) {
         struct port_row_step const *s = &port_row_steps[n];
-        if (s->position) {
-            struct h2_fast_step *pin = &dst->plan[out_n++];
-            memset(pin, 0, sizeof(*pin));
-            pin->op = H2_OP_POS_IN;
-        }
-        struct h2_fast_step *f = &dst->plan[out_n++];
-        memset(f, 0, sizeof(*f));
         for (int i = 0; i < 4; i++) {
-            f->a[i] = s->a[i];
-            f->b[i] = s->b[i];
-            f->c[i] = s->c[i];
             if (h2_is_zero_place(s->a[i]) || h2_is_zero_place(s->b[i]) || h2_is_zero_place(s->c[i]))
                 dst->needs_zero = 1;
         }
-        f->const_index = (int32_t)s->constant_index;
-        f->vop = s->vector_op;
-        f->sop = s->scalar_op;
-        f->vmask = s->vector_mask;
-        f->smask = s->scalar_mask;
-        f->omask = s->output_mask;
-        f->vparts = s->vector_parts;
-        f->sparts = s->scalar_parts;
-        f->vrow = s->vector_row;
-        f->srow = s->scalar_row;
-        f->orow = s->output_row;
-        f->dst_row0 = 0xFF;
-        f->dst_row1 = 0xFF;
-        f->out_from_scalar = s->output_from_scalar;
-        f->position = 0;
-        f->position_back = 0;
-        f->constant_mode = s->constant;
         if (s->constant == 2)
             dst->needs_addr = 1;
-        if (h2_sign_is_neg(s->sign[0])) f->neg_mask |= 1;
-        if (h2_sign_is_neg(s->sign[1])) f->neg_mask |= 2;
-        if (h2_sign_is_neg(s->sign[2])) f->neg_mask |= 4;
 
         uint8_t cw = 0;
         if (s->constant == 1 || s->constant == 2) {
@@ -284,84 +452,63 @@ static void h2_compile_plan(struct h2_cached_plan *dst, DWORD const (*words)[4],
             if (h2_is_const_place(s->c[0])) cw |= 4;
             if (s->constant == 2) cw |= 16;
         }
-        f->const_which = cw;
-        f->op = H2_OP_GENERIC;
 
-        if (s->constant == 2 && s->vector_op != PORT_VECTOR_NONE && s->vector_parts != 0) {
-            int is_dot = (s->vector_op == PORT_VECTOR_DOT4 ||
-                          s->vector_op == PORT_VECTOR_DOT3 ||
-                          s->vector_op == PORT_VECTOR_DOT_POINT);
-            int scalar_ok = (s->scalar_parts == 0);
-            if (!scalar_ok && s->scalar_op == PORT_SCALAR_MOVE && !s->output_from_scalar) {
-                /* Ensure scalar C reads do not alias any vector write or earlier scalar write. */
-                scalar_ok = 1;
-                if (!(cw & 4)) {
-                    for (int i = 0; i < 4 && scalar_ok; i++) {
-                        uint16_t vw = (s->vector_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->vector_row + i) : 0xFFFFu;
-                        uint16_t ow = (s->output_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->output_row + i) : 0xFFFFu;
-                        uint16_t sw = (s->scalar_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->scalar_row + i) : 0xFFFFu;
-                        for (int j = 0; j < 4; j++) {
-                            if (!(s->scalar_parts & (8u >> j))) continue;
-                            if (s->c[j] == vw || s->c[j] == ow) { scalar_ok = 0; break; }
-                            if (j > i && s->c[j] == sw) { scalar_ok = 0; break; }
-                        }
-                    }
-                }
-            }
-            if (is_dot && scalar_ok && !(cw & 4)) {
-                int vc = s->vector_mask ? h2_single_mask_comp(s->vector_mask) : -2;
-                int oc = s->output_mask ? h2_single_mask_comp(s->output_mask) : -2;
-                int b_unswizzled =
-                    s->b[0] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 0) &&
-                    s->b[1] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 1) &&
-                    s->b[2] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 2) &&
-                    (s->vector_op == PORT_VECTOR_DOT3 || s->b[3] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 3)) &&
-                    !(cw & 1);
-                if (b_unswizzled && !(f->neg_mask & 1) && vc != -1 && oc != -1 && (vc >= 0 || oc >= 0)) {
-                    if (vc >= 0) {
-                        f->dst_row0 = (uint8_t)(s->vector_row + vc);
-                        if (oc >= 0) f->dst_row1 = (uint8_t)(s->output_row + oc);
-                    } else {
-                        f->dst_row0 = (uint8_t)(s->output_row + oc);
-                    }
-                    f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_IDX_B :
-                            (s->vector_op == PORT_VECTOR_DOT3) ? H2_OP_DOT3_IDX_B :
-                                                                 H2_OP_DPH_IDX_B;
-                }
-            }
-            if (f->op == H2_OP_GENERIC) {
-                uint8_t idx_reads = 0;
-                if (is_dot) idx_reads = 3;
-                else if (s->vector_op == PORT_VECTOR_MULTIPLY_ADD) idx_reads = 7;
-                else if (s->vector_op == PORT_VECTOR_MULTIPLY) idx_reads = 3;
-                else if (s->vector_op == PORT_VECTOR_ADD) idx_reads = 5;
-                else if (s->vector_op == PORT_VECTOR_MOVE) idx_reads = 1;
+        if (s->position) {
+            struct h2_fast_step *pin = &dst->plan[out_n++];
+            memset(pin, 0, sizeof(*pin));
+            pin->op = H2_OP_POS_IN;
+        }
 
-                if (idx_reads && scalar_ok && (is_dot || !h2_has_cross_comp_alias(s, cw & 7, idx_reads))) {
-                    if (cw & 1) for (int i = 0; i < 4; i++) f->a[i] = (uint16_t)((s->a[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                    if (cw & 2) for (int i = 0; i < 4; i++) f->b[i] = (uint16_t)((s->b[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                    if (cw & 4) for (int i = 0; i < 4; i++) f->c[i] = (uint16_t)((s->c[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                    f->op = H2_OP_INDEXED_FAST;
-                }
-            }
-        } else if (s->constant != 2) {
-            if (s->vector_op == PORT_VECTOR_ADDRESS && s->scalar_parts == 0 &&
-                s->vector_mask == 0 && s->output_mask == 0) {
-                if (cw & 1)
-                    f->a[0] = (uint16_t)((s->a[0] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                f->op = H2_OP_ADDRESS;
-            } else if (s->vector_op != PORT_VECTOR_NONE && s->scalar_parts == 0 && s->vector_parts != 0) {
+        struct h2_fast_step split0, split1;
+        if (h2_try_split_dual_issue(&split0, &split1, s, cw)) {
+            dst->plan[out_n++] = split0;
+            dst->plan[out_n++] = split1;
+        } else {
+            struct h2_fast_step *f = &dst->plan[out_n++];
+            h2_init_fast_step(f, s, cw);
+
+            if (s->constant == 2 && s->vector_op != PORT_VECTOR_NONE && s->vector_parts != 0) {
                 int is_dot = (s->vector_op == PORT_VECTOR_DOT4 ||
                               s->vector_op == PORT_VECTOR_DOT3 ||
                               s->vector_op == PORT_VECTOR_DOT_POINT);
-                if (is_dot) {
+                int scalar_ok = (s->scalar_parts == 0);
+                if (!scalar_ok && s->scalar_op == PORT_SCALAR_MOVE && !s->output_from_scalar) {
+                    /* Ensure scalar C reads do not alias any vector write or earlier scalar write. */
+                    scalar_ok = 1;
+                    if (!(cw & 4)) {
+                        for (int i = 0; i < 4 && scalar_ok; i++) {
+                            uint16_t vw = (s->vector_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->vector_row + i) : 0xFFFFu;
+                            uint16_t ow = (s->output_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->output_row + i) : 0xFFFFu;
+                            uint16_t sw = (s->scalar_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->scalar_row + i) : 0xFFFFu;
+                            for (int j = 0; j < 4; j++) {
+                                if (!(s->scalar_parts & (8u >> j))) continue;
+                                if (s->c[j] == vw || s->c[j] == ow) { scalar_ok = 0; break; }
+                                if (j > i && s->c[j] == sw) { scalar_ok = 0; break; }
+                            }
+                        }
+                    }
+                }
+                if (is_dot && scalar_ok && !(cw & 4)) {
                     int vc = s->vector_mask ? h2_single_mask_comp(s->vector_mask) : -2;
                     int oc = s->output_mask ? h2_single_mask_comp(s->output_mask) : -2;
-                    int b_unswizzled = (cw == 2) &&
+                    int b_unswizzled = (cw & 2) && !(cw & 1) &&
                         s->b[0] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 0) &&
                         s->b[1] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 1) &&
                         s->b[2] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 2) &&
                         (s->vector_op == PORT_VECTOR_DOT3 || s->b[3] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 3));
+                    int a_unswizzled = (cw & 1) && !(cw & 2) && s->vector_op != PORT_VECTOR_DOT_POINT &&
+                        s->a[0] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 0) &&
+                        s->a[1] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 1) &&
+                        s->a[2] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 2) &&
+                        (s->vector_op == PORT_VECTOR_DOT3 || s->a[3] == PORT_ROW_PLACE(PORT_ROW_CONSTANT + 3));
+                    if (a_unswizzled && !(f->neg_mask & 2) && vc != -1 && oc != -1 && (vc >= 0 || oc >= 0)) {
+                        for (int i = 0; i < 4; i++) {
+                            uint16_t tmp = f->a[i]; f->a[i] = f->b[i]; f->b[i] = tmp;
+                        }
+                        uint8_t n0 = (f->neg_mask & 1) ? 2 : 0;
+                        f->neg_mask = (uint8_t)((f->neg_mask & ~3u) | n0);
+                        b_unswizzled = 1;
+                    }
                     if (b_unswizzled && !(f->neg_mask & 1) && vc != -1 && oc != -1 && (vc >= 0 || oc >= 0)) {
                         if (vc >= 0) {
                             f->dst_row0 = (uint8_t)(s->vector_row + vc);
@@ -369,60 +516,28 @@ static void h2_compile_plan(struct h2_cached_plan *dst, DWORD const (*words)[4],
                         } else {
                             f->dst_row0 = (uint8_t)(s->output_row + oc);
                         }
-                        f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_CONST_B :
-                                (s->vector_op == PORT_VECTOR_DOT3) ? H2_OP_DOT3_CONST_B :
-                                                                     H2_OP_DPH_CONST_B;
-                    } else if ((cw & 3) == 0 && (f->neg_mask & 3) == 0 &&
-                               (s->vector_op == PORT_VECTOR_DOT3 || s->vector_op == PORT_VECTOR_DOT4)) {
-                        f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_REG : H2_OP_DOT3_REG;
-                    } else {
-                        f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4 :
-                                (s->vector_op == PORT_VECTOR_DOT3) ? H2_OP_DOT3 :
-                                                                     H2_OP_DPH;
-                        if (cw & 1) for (int i = 0; i < 4; i++) f->a[i] = (uint16_t)((s->a[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                        if (cw & 2) for (int i = 0; i < 4; i++) f->b[i] = (uint16_t)((s->b[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
+                        f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_IDX_B :
+                                (s->vector_op == PORT_VECTOR_DOT3) ? H2_OP_DOT3_IDX_B :
+                                                                     H2_OP_DPH_IDX_B;
                     }
-                } else {
-                    uint8_t reads_mask = 0;
-                    if (s->vector_op == PORT_VECTOR_MULTIPLY_ADD) reads_mask = 7;
-                    else if (s->vector_op == PORT_VECTOR_MULTIPLY || s->vector_op == PORT_VECTOR_LEAST ||
-                             s->vector_op == PORT_VECTOR_MOST || s->vector_op == PORT_VECTOR_BELOW ||
-                             s->vector_op == PORT_VECTOR_NOT_BELOW) reads_mask = 3;
-                    else if (s->vector_op == PORT_VECTOR_ADD) reads_mask = 5;
-                    else if (s->vector_op == PORT_VECTOR_MOVE) reads_mask = 1;
+                }
+                if (f->op == H2_OP_GENERIC) {
+                    uint8_t idx_reads = 0;
+                    if (is_dot) idx_reads = 3;
+                    else if (s->vector_op == PORT_VECTOR_MULTIPLY_ADD) idx_reads = 7;
+                    else if (s->vector_op == PORT_VECTOR_MULTIPLY) idx_reads = 3;
+                    else if (s->vector_op == PORT_VECTOR_ADD) idx_reads = 5;
+                    else if (s->vector_op == PORT_VECTOR_MOVE) idx_reads = 1;
 
-                    if (reads_mask && !h2_has_cross_comp_alias(s, cw, reads_mask)) {
+                    if (idx_reads && scalar_ok && (is_dot || !h2_has_cross_comp_alias(s, cw & 7, idx_reads))) {
                         if (cw & 1) for (int i = 0; i < 4; i++) f->a[i] = (uint16_t)((s->a[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
                         if (cw & 2) for (int i = 0; i < 4; i++) f->b[i] = (uint16_t)((s->b[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
                         if (cw & 4) for (int i = 0; i < 4; i++) f->c[i] = (uint16_t)((s->c[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                        if (s->vector_op == PORT_VECTOR_MULTIPLY_ADD)
-                            f->op = ((cw & 7) == 0 && (f->neg_mask & 7) == 0) ? H2_OP_MAD_REG : H2_OP_MAD_CONST;
-                        else if (s->vector_op == PORT_VECTOR_MULTIPLY)
-                            f->op = ((cw & 3) == 0 && (f->neg_mask & 3) == 0) ? H2_OP_MUL_REG : H2_OP_MUL_CONST;
-                        else if (s->vector_op == PORT_VECTOR_ADD)
-                            f->op = ((cw & 5) == 0 && (f->neg_mask & 5) == 0) ? H2_OP_ADD_REG : H2_OP_ADD_CONST;
-                        else if (s->vector_op == PORT_VECTOR_MOVE)
-                            f->op = H2_OP_MOV_FAST;
-                        else
-                            f->op = H2_OP_COMPARE;
+                        f->op = H2_OP_INDEXED_FAST;
                     }
                 }
-            } else if (s->vector_op == PORT_VECTOR_NONE && s->scalar_parts != 0 &&
-                       s->scalar_op >= PORT_SCALAR_MOVE && s->scalar_op <= PORT_SCALAR_OVER_ROOT) {
-                int sc_alias = 0;
-                if (s->scalar_op == PORT_SCALAR_MOVE && !(cw & 4)) {
-                    for (int i = 0; i < 4; i++) {
-                        uint16_t w0 = (s->scalar_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->scalar_row + i) : 0xFFFFu;
-                        uint16_t w1 = (s->output_mask & (8u >> i)) ? (uint16_t)PORT_ROW_PLACE(s->output_row + i) : 0xFFFFu;
-                        for (int j = i + 1; j < 4; j++)
-                            if ((s->scalar_parts & (8u >> j)) && (s->c[j] == w0 || s->c[j] == w1))
-                                sc_alias = 1;
-                    }
-                }
-                if (!sc_alias) {
-                    if (cw & 4) for (int i = 0; i < 4; i++) f->c[i] = (uint16_t)((s->c[i] - PORT_ROW_PLACE(PORT_ROW_CONSTANT)) / (int)sizeof(port_row));
-                    f->op = H2_OP_SCALAR_FAST;
-                }
+            } else if (s->constant != 2) {
+                h2_classify_non_indexed(f, s, cw);
             }
         }
         if (s->position_back) {
@@ -604,6 +719,31 @@ static __attribute__((noinline)) uint32x4_t h2_step_dot_idx_b(
     return nan_ok;
 }
 
+H2_INLINE void h2_load_idx4(port_row const * __restrict rows, int g, int32_t base_idx,
+                            float32x4_t *c0, float32x4_t *c1, float32x4_t *c2, float32x4_t *c3)
+{
+    int32_t idx[4];
+    vst1q_s32(idx, vreinterpretq_s32_f32((float32x4_t)rows[PORT_ROW_WHOLE][g]));
+    if (__builtin_expect(((idx[0] ^ idx[1]) | (idx[0] ^ idx[2]) | (idx[0] ^ idx[3])) == 0, 1)) {
+        float32x4_t cv = vld1q_f32(port_program_constant((long)base_idx + (long)idx[0]));
+        *c0 = vdupq_laneq_f32(cv, 0);
+        *c1 = vdupq_laneq_f32(cv, 1);
+        *c2 = vdupq_laneq_f32(cv, 2);
+        *c3 = vdupq_laneq_f32(cv, 3);
+    } else {
+        float32x4_t l0 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[0]));
+        float32x4_t l1 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[1]));
+        float32x4_t l2 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[2]));
+        float32x4_t l3 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[3]));
+        float32x4x2_t xy = vzipq_f32(l0, l1);
+        float32x4x2_t zw = vzipq_f32(l2, l3);
+        *c0 = vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(xy.val[0]), vreinterpretq_f64_f32(zw.val[0])));
+        *c1 = vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(xy.val[0]), vreinterpretq_f64_f32(zw.val[0])));
+        *c2 = vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(xy.val[1]), vreinterpretq_f64_f32(zw.val[1])));
+        *c3 = vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(xy.val[1]), vreinterpretq_f64_f32(zw.val[1])));
+    }
+}
+
 static __attribute__((noinline)) uint32x4_t h2_step_indexed_fast(
     port_row * __restrict rows, int groups, struct h2_fast_step const * __restrict s, uint32x4_t nan_ok)
 {
@@ -614,28 +754,63 @@ static __attribute__((noinline)) uint32x4_t h2_step_indexed_fast(
     uint32x4_t const sc = (s->neg_mask & 4) ? sign_bit : vdupq_n_u32(0);
     int32_t const base_idx = s->const_index;
 
-    for (int g = 0; g < groups; g++) {
-        int32_t idx[4];
-        vst1q_s32(idx, vreinterpretq_s32_f32((float32x4_t)rows[PORT_ROW_WHOLE][g]));
-        float32x4_t c0, c1, c2, c3;
-        if (__builtin_expect(((idx[0] ^ idx[1]) | (idx[0] ^ idx[2]) | (idx[0] ^ idx[3])) == 0, 1)) {
-            float32x4_t cv = vld1q_f32(port_program_constant((long)base_idx + (long)idx[0]));
-            c0 = vdupq_laneq_f32(cv, 0);
-            c1 = vdupq_laneq_f32(cv, 1);
-            c2 = vdupq_laneq_f32(cv, 2);
-            c3 = vdupq_laneq_f32(cv, 3);
-        } else {
-            float32x4_t l0 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[0]));
-            float32x4_t l1 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[1]));
-            float32x4_t l2 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[2]));
-            float32x4_t l3 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[3]));
-            float32x4x2_t xy = vzipq_f32(l0, l1);
-            float32x4x2_t zw = vzipq_f32(l2, l3);
-            c0 = vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(xy.val[0]), vreinterpretq_f64_f32(zw.val[0])));
-            c1 = vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(xy.val[0]), vreinterpretq_f64_f32(zw.val[0])));
-            c2 = vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(xy.val[1]), vreinterpretq_f64_f32(zw.val[1])));
-            c3 = vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(xy.val[1]), vreinterpretq_f64_f32(zw.val[1])));
+    /* Fast path for common bone-skinning unswizzled MAD/MUL where constant is A or B (no neg on A/B):
+       uses vmulq_laneq_f32 directly on uniform-bone groups with zero cvals[] stack spill. */
+    if (__builtin_expect((s->vop == PORT_VECTOR_MULTIPLY_ADD || s->vop == PORT_VECTOR_MULTIPLY) &&
+                         ((cw & 7) == 1 || (cw & 7) == 2) && s->smask == 0 && (s->neg_mask & 7) == 0, 1)) {
+        int const const_is_a = (cw & 1) != 0;
+        uint16_t const *csw = const_is_a ? s->a : s->b;
+        uint16_t const *reg = const_is_a ? s->b : s->a;
+        if (csw[0] == 0 && csw[1] == 1 && csw[2] == 2 && csw[3] == 3) {
+            int const is_mad = (s->vop == PORT_VECTOR_MULTIPLY_ADD);
+            for (int g = 0; g < groups; g++) {
+                int32_t idx[4];
+                vst1q_s32(idx, vreinterpretq_s32_f32((float32x4_t)rows[PORT_ROW_WHOLE][g]));
+                if (__builtin_expect(((idx[0] ^ idx[1]) | (idx[0] ^ idx[2]) | (idx[0] ^ idx[3])) == 0, 1)) {
+                    float32x4_t cv = vld1q_f32(port_program_constant((long)base_idx + (long)idx[0]));
+                    #define H2_LANE_COMP(k) do { \
+                        if (s->vparts & (8u >> (k))) { \
+                            float32x4_t p = vmulq_laneq_f32(H2_ROW_AT(reg[k], g), cv, k); \
+                            float32x4_t r = is_mad ? vaddq_f32(p, H2_ROW_AT(s->c[k], g)) : p; \
+                            nan_ok = vandq_u32(nan_ok, vceqq_f32(r, r)); \
+                            if (s->vmask & (8u >> (k))) rows[s->vrow + (k)][g] = (__m128)r; \
+                            if (s->omask & (8u >> (k))) rows[s->orow + (k)][g] = (__m128)r; \
+                        } \
+                    } while (0)
+                    H2_LANE_COMP(0);
+                    H2_LANE_COMP(1);
+                    H2_LANE_COMP(2);
+                    H2_LANE_COMP(3);
+                    #undef H2_LANE_COMP
+                } else {
+                    float32x4_t l0 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[0]));
+                    float32x4_t l1 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[1]));
+                    float32x4_t l2 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[2]));
+                    float32x4_t l3 = vld1q_f32(port_program_constant((long)base_idx + (long)idx[3]));
+                    float32x4x2_t xy = vzipq_f32(l0, l1);
+                    float32x4x2_t zw = vzipq_f32(l2, l3);
+                    float32x4_t const cc[4] = {
+                        vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(xy.val[0]), vreinterpretq_f64_f32(zw.val[0]))),
+                        vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(xy.val[0]), vreinterpretq_f64_f32(zw.val[0]))),
+                        vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(xy.val[1]), vreinterpretq_f64_f32(zw.val[1]))),
+                        vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(xy.val[1]), vreinterpretq_f64_f32(zw.val[1]))),
+                    };
+                    H2_PARTS(s->vparts) {
+                        float32x4_t p = vmulq_f32(H2_ROW_AT(reg[i], g), cc[i]);
+                        float32x4_t r = is_mad ? vaddq_f32(p, H2_ROW_AT(s->c[i], g)) : p;
+                        nan_ok = vandq_u32(nan_ok, vceqq_f32(r, r));
+                        if (s->vmask & (8u >> i)) rows[s->vrow + i][g] = (__m128)r;
+                        if (s->omask & (8u >> i)) rows[s->orow + i][g] = (__m128)r;
+                    }
+                }
+            }
+            return nan_ok;
         }
+    }
+
+    for (int g = 0; g < groups; g++) {
+        float32x4_t c0, c1, c2, c3;
+        h2_load_idx4(rows, g, base_idx, &c0, &c1, &c2, &c3);
         float32x4_t const cvals[4] = { c0, c1, c2, c3 };
         #define H2_IA(i) H2_XOR(((cw & 1) ? cvals[s->a[i]] : H2_ROW_AT(s->a[i], g)), sa)
         #define H2_IB(i) H2_XOR(((cw & 2) ? cvals[s->b[i]] : H2_ROW_AT(s->b[i], g)), sb)
