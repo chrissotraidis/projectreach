@@ -365,6 +365,7 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
                 dst_mvk = fw / 'libMoltenVK.dylib'
                 shutil.copy2(mvk, dst_mvk)
                 dst_mvk.chmod(0o755)
+                subprocess.run(['install_name_tool', '-id', '@rpath/libMoltenVK.dylib', str(dst_mvk)], check=True)
                 subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_mvk)], check=True)
         else:
             slice_name = 'ios-arm64_x86_64-simulator' if 'simulator' in target else 'ios-arm64'

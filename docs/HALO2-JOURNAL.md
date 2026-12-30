@@ -145,3 +145,31 @@
   - 105-second continuous soak across 6 level transitions (`Main Menu → Lockout → Zanzibar → Coagulation`, 3,882 frames, 1,516 steady 3D frames): flat RSS (`515.9 -> 534.9 MiB`, zero leak), zero faults/errors, **30.01 FPS** median, **8.19 ms** median CPU (`p95 = 14.20 ms`), **2.14 ms** median vertex (`docs/artifacts/2026-12-29/halo2-deep/D7/d7_soak.{log,times}`).
 - **D8 (Final Regression Gate & Commit) — PASS:**
   - Rebuilt & verified `0.1s` incremental cache reuse across all 3 Apple SDKs (`maccatalyst`, `iphonesimulator`, `iphoneos`), `test_xbox_*.py` **494/494 PASS**, `test_halo2_*.py` **16/16 PASS**, `ref/halo2-decompiled/` git-clean, `scripts/check-repo-safety.sh` **PASS**.
+
+
+## 2026-12-30 — M1–M8 Full-Disc 27-Map Verification, 4-Player Split-Screen, System Link, Audio/BG Fix & 12-Level Soak Marathon
+
+- **M1 (Audit & Audio/Save-Root Fixes) — PASS:**
+  - Verified all 30 shipping `.map` files on retail disc (`15` Campaign + `12` Multiplayer + `mainmenu`, `shared`, `single_player_shared`), verified `driver-code.bin` is intentionally opt-in on Apple (`driver_code.h:58-68`), and decoded `s_player_profile` unlock structure (`furthest_levels[4]` at `0xec`, `map_id=805` + SHA-1 signature) for isolated test sandboxes.
+  - Fixed `port/halo2/h2_apple_audio.c` so backgrounding / `AVAudioSession` interruptions park the audio writer thread cleanly on `pthread_cond_wait(&returned, &lock)` (woken by `pthread_cond_broadcast` on resume) with properly synchronized `running`/`host_paused`, eliminating background `AudioQueue` teardown/reopen churn and spurious underruns.
+  - Changed `setenv("HALO2_PORT_ROOT", save_dir, 0)` in `port/halo2/h2_apple_window.m` so isolated test harnesses never clobber player saves.
+  - Fixed Mac Catalyst `libMoltenVK.dylib` `LC_ID_DYLIB` (`install_name_tool -id @rpath/libMoltenVK.dylib`) in `scripts/build-ios-app.py`, eliminating the Homebrew path string from bundled `otool -L`.
+- **M2 (Round-3 Vertex Experiment) — PASS (Reverted):**
+  - Tested removing stack `vector[4]` bounce in `port/halo2/h2_no_vertex_jit.c` (`3,200,000+` blocks / `>51M` vertices verified bit-exact with `0` mismatches), measured `+0.95 ms` regression (`5.89` vs `4.94 ms`) from switch icache/stack bloat, and reverted cleanly to the faster D2 evaluator.
+- **M3 (Solo Cairo Station Walkthrough) — PASS:**
+  - Walked solo **Cairo Station (`01b_spacestation`)** Armory Bay route (melee, SMG, Battle Rifle, Earth horizon, lower bay) at **30.00 FPS** (`cpu = 12.21 ms`, `p95 = 13.94 ms`, `vtx = 3.75 ms`, `docs/artifacts/2026-12-29/halo2-marathon/M3/`).
+- **M4 (All 15 Campaign Missions & All 12 Multiplayer Maps Sweep) — PASS:**
+  - **27/27 playable retail maps PASS (0 crashes, all locked at 30 FPS):** all **15/15 Campaign** missions (`00a_introduction` through `08b_deltacontrol` The Great Journey: `29.97–30.01 FPS`, `cpu = 8.30–12.65 ms`, up to `25,002` tris) + all **12/12 Multiplayer** maps (`Lockout`, `Ascension`, `Midship`, `Ivory Tower`, `Beaver Creek`, `Burial Mounds`, `Colossus`, `Zanzibar`, `Coagulation`, `Headlong`, `Waterworks`, and unlocked `Foundation`: `29.98–30.01 FPS`, `cpu = 5.47–12.64 ms`, up to `22,721` tris). Evidence: `docs/artifacts/2026-12-29/halo2-marathon/M4/`.
+- **M5 (4-Player Split-Screen, System Link, CoreAudio PCM & Late-Game Bit-Exact) — PASS:**
+  - **4-Player Split-Screen:** Lockout (**30.00 FPS**, `cpu = 11.23 ms`, `vtx = 3.28 ms`, `16,176` tris, `557.5 MiB` RSS) & Coagulation (**30.00 FPS**, `cpu = 12.27 ms`, `vtx = 4.01 ms`, `26,733` tris, `548.2 MiB` RSS) with all 4 players moving, firing, and throwing grenades simultaneously.
+  - **System Link LAN:** Created and launched a live System Link LAN game inside sandboxed Mac Catalyst (**29.99 FPS**, `cpu = 5.67 ms`).
+  - **CoreAudio PCM Audit (`H2_AUDIO_CAPTURE`):** Bink intro + Main Menu WMA (`15.90 s`, `RMS 899/1005`, `peak 30.8%`, `0% clip`, `0` underruns) & Metropolis Combat (`36.03 s`, `RMS 1235/1725`, `peak 69.8%`, `0% clip`, `0` underruns).
+  - **Late-Game Bit-Exact (`HALO2_PORT_VERTEX_CODE=check`):** The Arbiter (`1,900,000` blocks, `mismatches=0`, `fallbacks=108` real NaN blocks cleanly caught) + Gravemind (`1,600,000` blocks, `mismatches=0`) = **>56M vertices 100% bit-exact**. Evidence: `docs/artifacts/2026-12-29/halo2-marathon/M5/`.
+- **M6 (Live 4.3 GB Disc Import UI + Simulators) — PASS:**
+  - **Mac Catalyst Live UI Import:** Extracted full 4.3 GB retail disc (`HALOPAD_HALO2_IMPORT`) through HaloPad's UI (SHA-256 + 30 maps + `fonts` + `bink`) and booted automatically through Bink intro to Main Menu in **25.3 s** (`M6/m6_live_import_boot.png`), then restored original `Documents/Halo 2`.
+  - **Simulators (rebuilt with `h2_apple_audio.c` BG-pause fix):** iPad Pro 13-inch (M5) toggled **Classic 4:3**, navigated touch controls to live **30 FPS** 3D Armory gameplay (`M6/ipad_3d_gameplay_4x3.png`), verified **`1.6%` BG CPU** + instant resume (`M6/ipad_resumed_4x3.png`), and toggled back to **Widescreen 16:9**; iPhone 17 Pro verified landscape 16:9 live Bink (`M6/iphone_live_16x9.png`), **`0.3%` BG CPU** (down from 2.9% before audio-pause fix), and instant resume onto 3D title screen (`M6/iphone_resumed_16x9.png`).
+- **M7 (Extended 12-Level Multi-Map Stability & Memory Soak) — PASS:**
+  - **276.0 s (4m 36s)** uninterrupted single-process soak across **12 consecutive level transitions** (`Main Menu → Lockout → Zanzibar → Coagulation → Headlong → Waterworks → Foundation`, **6,875+ game ticks**): **0 crashes, 0 faults, 0 audio underruns**, flat RSS (`584.9 → 597.6 MiB`, delta `+12.7 MiB`, zero leak). Evidence: `docs/artifacts/2026-12-29/halo2-marathon/M7/`.
+- **M8 (Final Builds, Audits, Regression Gate & Commit) — PASS:**
+  - Built & deep-audited final `generated/builder-final-mac/HaloPad-mac.zip` (33 MiB, `codesign --verify --deep --strict` PASS, zero Homebrew leaks) and `generated/builder-final-ios/HaloPad.ipa` (35 MiB, `codesign --verify --deep --strict` PASS, zero Homebrew leaks, `Frameworks/{MoltenVK,libavcodec,libavutil}.framework`, `Notices/`, `extended-virtual-addressing` + `increased-memory-limit`).
+  - Final gate: `test_xbox_*.py` **494/494 PASS**, `test_halo2_*.py` **17/17 PASS**, 3-SDK `nm -A -u` no-JIT audit PASS, `scripts/check-repo-safety.sh` PASS, `ref/halo2-decompiled/` git-clean.

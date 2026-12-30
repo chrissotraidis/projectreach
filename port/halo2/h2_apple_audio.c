@@ -43,6 +43,8 @@ void h2_audio_set_paused(int paused)
 	host_paused = paused ? 1 : 0;
 	AudioQueueRef q = queue;
 	int was_running = running;
+	if (!host_paused)
+		pthread_cond_broadcast(&returned);
 	pthread_mutex_unlock(&lock);
 	if (!q)
 		return;
@@ -79,10 +81,16 @@ static unsigned in_flight(unsigned *many)
 static int take_back(unsigned index)
 {
 	pthread_mutex_lock(&lock);
-	for (unsigned waited = 0; frames_in[index] && waited < patience_ms; waited += wait_interval_ms)
+	for (unsigned waited = 0; (host_paused || frames_in[index]) && waited < patience_ms; )
 	{
+		if (host_paused)
+		{
+			pthread_cond_wait(&returned, &lock);
+			continue;
+		}
 		const struct timespec pause = { 0, wait_interval_ms * 1000000L };
 		pthread_cond_timedwait_relative_np(&returned, &lock, &pause);
+		waited += wait_interval_ms;
 	}
 	int ours = !frames_in[index];
 	pthread_mutex_unlock(&lock);
@@ -96,14 +104,16 @@ static void let_go(void)
 		fclose(capture_file);
 		capture_file = NULL;
 	}
-	if (!queue)
-		return;
-	AudioQueueStop(queue, true);
-	AudioQueueDispose(queue, true);
-	queue = NULL;
 	pthread_mutex_lock(&lock);
+	AudioQueueRef q = queue;
+	queue = NULL;
+	running = 0;
 	memset(frames_in, 0, sizeof(frames_in));
 	pthread_mutex_unlock(&lock);
+	if (!q)
+		return;
+	AudioQueueStop(q, true);
+	AudioQueueDispose(q, true);
 }
 
 static int lost(void)
@@ -168,7 +178,9 @@ static int play(const int16_t *samples, unsigned frames)
 		sound_host_underrun();
 		if (AudioQueuePause(queue) != noErr)
 			return lost();
+		pthread_mutex_lock(&lock);
 		running = 0;
+		pthread_mutex_unlock(&lock);
 	}
 	AudioQueueBufferRef block = blocks[next_block];
 	block->mAudioDataByteSize = frames * 2 * width;
@@ -184,9 +196,12 @@ static int play(const int16_t *samples, unsigned frames)
 	in_flight(&many);
 	if (!running && many >= sound_host_first_writes())
 	{
-		if (AudioQueueStart(queue, NULL) != noErr)
-			return lost();
+		pthread_mutex_lock(&lock);
+		int paused_now = host_paused;
 		running = 1;
+		pthread_mutex_unlock(&lock);
+		if (!paused_now && AudioQueueStart(queue, NULL) != noErr)
+			return lost();
 	}
 	return 1;
 }

@@ -33,12 +33,12 @@ HaloPad uses the **same AOT base-register architecture** proven in OpenCE (`scri
    - `h2_game_calls.h` replaces upstream `PORT_MAC_SLOT` with synthetic 32-bit callback IDs (`0x1e000000 + idx * 4`) registered in `h2_host_callbacks[]` and dispatched by `_h2_dispatch`, removing the only dependency on Mach-O binary mirroring.
 4. **Eliminating runtime vertex-program JIT (`port/halo2/h2_no_vertex_jit.c`):**
    - Replaces `port/graphics/graphics_program_code.c` at build time so `vertex_pages.h`, `vertex_code_arm64.h`, and `mprotect(..., PROT_EXEC)` are **not even compiled** into `libhalopad-halo2.a`.
-   - `h2_ios_start()` also sets `HALO2_PORT_VERTEX_CODE=0`, ensuring the portable interpreter (`port/graphics/graphics_program_rows.c`) is always used.
+   - Implements a 100% AOT-compiled, zero-JIT, bit-exact batched-NaN ARM64 NEON vertex row evaluator (`-O3 -mcpu=apple-a12 -ffp-contract=off`, zero `PROT_EXEC`, zero `h2_guest_base` bias overhead) that falls back transparently to `port_rows_loops` on any NaN and still respects `HALO2_PORT_VERTEX_CODE=0` or `HALO2_PORT_VERTEX_CODE=check` (verified 0 mismatches across millions of vertices).
 
 ## Verification Checklist (H9 Gate)
 
 - [x] Static inspection (`tests/test_halo2_no_jit.py` + `nm -A -u ref/halo2-build/out/{maccatalyst,iphonesimulator,iphoneos}/libhalopad-halo2.a`):
-  - **21 MiB** static archive (`1,131,107` translated guest instructions, **332/332** host imports bound, `0` missing stubs, `0` undefined `sys_icache_invalidate`, `0` `execv`/`execve`/`fork`), built cleanly for `maccatalyst`, `iphonesimulator`, and `iphoneos`.
+  - **13 MiB** static archive (`1,131,107` translated guest instructions, **332/332** host imports bound, `0` missing stubs, `0` undefined `sys_icache_invalidate`, `0` `execv`/`execve`/`fork`), built cleanly for `maccatalyst`, `iphonesimulator`, and `iphoneos`.
   - Only `mprotect` symbol reference across all 176 host objects + translated guest is `h2_apple_memory.o` (`port/halo2/h2_apple_memory.c`), which sets `.rodata` ELF data segments and copied host constant sections strictly `PROT_READ` (zero `PROT_EXEC` anywhere).
   - Neither `code_memory.c` nor `vertex_pages.h` nor `sse_fixup.c` is linked.
 - [x] Runtime log on sandboxed Mac Catalyst confirms:

@@ -121,6 +121,15 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         self.assertIn('is_known_host_root', bias_cpp)
         self.assertIn('Value *get_base()', bias_cpp)
 
+    def test_audio_background_pause_and_save_root_safeguards(self):
+        audio_c = (PORT_H2 / 'h2_apple_audio.c').read_text()
+        self.assertIn('pthread_cond_broadcast(&returned)', audio_c)
+        self.assertIn('pthread_cond_wait(&returned, &lock)', audio_c)
+        win_m = (PORT_H2 / 'h2_apple_window.m').read_text()
+        self.assertIn('setenv("HALO2_PORT_ROOT", save_dir, 0)', win_m)
+        build_py = (ROOT / 'scripts/build-ios-app.py').read_text()
+        self.assertIn("'@rpath/libMoltenVK.dylib'", build_py)
+
 
 if __name__ == '__main__':
     unittest.main()

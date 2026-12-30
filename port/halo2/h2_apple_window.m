@@ -634,7 +634,7 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	char xbe_path[1024];
 	snprintf(xbe_path, sizeof(xbe_path), "%s/default.xbe", data_dir);
 	setenv("HALO2_PORT_XBE", xbe_path, 1);
-	setenv("HALO2_PORT_ROOT", save_dir, 1);
+	setenv("HALO2_PORT_ROOT", save_dir, 0);
 	setenv("HALO2_PORT_GRAPHICS", "vulkan", 0);
 	setenv("HALO2_PORT_WIDESCREEN", atomic_load(&g_widescreen) ? "1" : "0", 0);
 	setenv("HALO2_PORT_SOUND_OUTPUT", "auto", 0);

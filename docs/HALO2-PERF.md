@@ -64,3 +64,39 @@ An 8-second 1 ms macOS `sample` profile on live 3D gameplay (`docs/artifacts/202
 | **`HALO2_PORT_GRAPHICS_CHECK=1`** | 0 differing pixels | — | **0 differing pixels byte-for-byte** | **100% pixel-exact** |
 
 Raw artifacts: `docs/artifacts/2026-12-29/halo2-deep/D2/{sample_armory,sample_armory_d2_after}.txt`, `d2_armory_check.log`, `d2_ab_{before,after_clean}.txt`.
+
+---
+
+## Round-3 Evaluation & Full-Disc 27-Map Performance Matrix (`M2`–`M5`)
+
+### Round-3 Vertex Experiment (`M2`, Evaluated & Reverted)
+- Tested removing the stack `vector[4]` bounce for `MOVE`/`MUL`/`ADD`/`MAD` inside `port/halo2/h2_no_vertex_jit.c`.
+- Verified **3,200,000+ vertex blocks (>51M vertices)** 100% bit-exact (`0` mismatches), but measured a `+0.95 ms` regression (`5.89 ms` vs `4.94 ms`) from switch icache/stack-frame expansion. Reverted cleanly to the faster D2 evaluator.
+- Additionally verified **3,500,000+ late-game vertex blocks (>56M vertices)** on **The Arbiter** (`04a_gasgiant`, `1.9M` blocks, `0` mismatches, `108` real NaN fallbacks handled seamlessly) and **Gravemind** (`07a_highcharity`, `1.6M` blocks, `0` mismatches).
+
+### Full Retail Disc Sweep (Apple M2, Mac Catalyst Sandboxed `HaloPad.app`, All 27 Playable Maps)
+
+Every shipping Campaign mission (15/15), Multiplayer map (12/12, including unlocked Foundation), and 4-Player Split-Screen stress match runs locked at **30 FPS** with **>62% CPU frame-budget headroom** (`cpu <= 12.65 ms` out of `33.33 ms`):
+
+| Mode / Map | FPS (med) | CPU (med) | Vertex (med) | Triangles (med) |
+| --- | ---: | ---: | ---: | ---: |
+| Campaign — `00a_introduction` / `01a_tutorial` (The Armory, heavy 43k scene) | 30.02 | 11.94 ms | 4.94 ms | 42,900 |
+| Campaign — `01b_spacestation` (Cairo Station, solo) | 30.00 | 12.21 ms | 3.75 ms | — |
+| Campaign — `03a_oldmombasa` (Outskirts) | 30.00 | 12.65 ms | 4.67 ms | 17,030 |
+| Campaign — `03b_newmombasa` (Metropolis) | 30.01 | 12.57 ms | 5.07 ms | 20,436 |
+| Campaign — `04a_gasgiant` (The Arbiter) | 30.00 | 12.23 ms | 4.24 ms | 14,228 |
+| Campaign — `04b_floodlab` (The Oracle) | 29.97 | 8.30 ms | 1.83 ms | 4,611 |
+| Campaign — `05a_deltaapproach` (Delta Halo) | 29.99 | 12.33 ms | 3.59 ms | 10,820 |
+| Campaign — `05b_deltatowers` (Regret) | 30.00 | 11.79 ms | 3.52 ms | 8,621 |
+| Campaign — `06a_sentinelwalls` (Sacred Icon) | 29.99 | 9.63 ms | 2.03 ms | 5,892 |
+| Campaign — `06b_floodzone` (Quarantine Zone) | 30.01 | 11.33 ms | 3.65 ms | 12,752 |
+| Campaign — `07a_highcharity` (Gravemind) | 30.00 | 11.70 ms | 3.86 ms | 11,564 |
+| Campaign — `08a_deltacliffs` (Uprising) | 30.00 | 10.08 ms | 3.04 ms | 16,536 |
+| Campaign — `07b_forerunnership` (High Charity) | 30.00 | 8.90 ms | 3.10 ms | 18,522 |
+| Campaign — `08b_deltacontrol` (The Great Journey) | 30.00 | 10.31 ms | 3.79 ms | 25,002 |
+| Multiplayer — Lockout / Ascension / Midship / Ivory Tower | 29.98–30.01 | 7.67–12.05 ms | 2.52–4.32 ms | 7.2k–12.1k |
+| Multiplayer — Beaver Creek / Burial Mounds / Colossus / Zanzibar | 29.99–30.01 | 6.29–12.64 ms | 1.66–4.43 ms | 5.7k–22.7k |
+| Multiplayer — Coagulation / Headlong / Waterworks / Foundation | 30.00–30.01 | 5.47–12.07 ms | 1.60–3.93 ms | 6.9k–13.9k |
+| **4-Player Split-Screen** — Lockout (4 simultaneous viewports) | **30.00** | **11.23 ms** | **3.28 ms** | **16,176** |
+| **4-Player Split-Screen** — Coagulation (4 simultaneous viewports) | **30.00** | **12.27 ms** | **4.01 ms** | **26,733** |
+| **System Link LAN** — Hosted match (sandboxed Catalyst) | **29.99** | **5.67 ms** | — | — |
