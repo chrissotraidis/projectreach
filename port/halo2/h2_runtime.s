@@ -70,3 +70,57 @@ _h2_dispatch:
     b       _h2_guest_dispatch
 2:
     brk     #0x2001
+
+// Native Apple ARM64 memory helpers for Halo 2 guest code (called with x28 = h2_guest_base).
+// Replaces translated byte/32-byte loops in h2_memory.s with Apple's Silicon-tuned
+// _memmove / _memset / _memcmp (preserving callee-saved x27/x28 and returning zero-extended w0).
+
+    .globl _h2_guest_memmove
+    .p2align 2
+_h2_guest_memmove:
+    cbz     w2, 1f
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    add     x1, x28, w1, uxtw
+    mov     w2, w2
+    bl      _memmove
+    mov     w0, w0
+    ldp     x29, x30, [sp], #16
+    ret
+1:
+    mov     w0, w0
+    ret
+
+    .globl _h2_guest_memset
+    .p2align 2
+_h2_guest_memset:
+    cbz     w2, 1f
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    mov     w1, w1
+    mov     w2, w2
+    bl      _memset
+    mov     w0, w0
+    ldp     x29, x30, [sp], #16
+    ret
+1:
+    mov     w0, w0
+    ret
+
+    .globl _h2_guest_memcmp
+    .p2align 2
+_h2_guest_memcmp:
+    cbz     w2, 1f
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    add     x1, x28, w1, uxtw
+    mov     w2, w2
+    bl      _memcmp
+    ldp     x29, x30, [sp], #16
+    ret
+1:
+    mov     w0, #0
+    ret

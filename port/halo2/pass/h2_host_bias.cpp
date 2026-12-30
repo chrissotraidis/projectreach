@@ -13,6 +13,7 @@
  *      while keeping direct/host calls (MoltenVK, CoreAudio, FFmpeg) untouched.
  */
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -65,9 +66,21 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
     }
 
     /* Replace every use of a global symbol G with dynamic (h2_guest_base | guest_addr)
-       inside each function that references G. */
+       inside each function that references G, reusing one h2_guest_base load per function
+       and recording the created pointer in known_biased so Moved::of() never double-checks it. */
+    static Value *get_fn_base(Function *fn, GlobalVariable *base_global, DenseMap<Function *, Value *> &fn_base) {
+        Value *&base = fn_base[fn];
+        if (!base) {
+            IRBuilder<NoFolder> b(&fn->getEntryBlock(), fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+            base = b.CreateLoad(b.getInt64Ty(), base_global);
+        }
+        return base;
+    }
+
     static void redirect_global_to_guest(Module &m, GlobalValue &g, uint64_t guest_addr,
-                                         GlobalVariable *base_global) {
+                                         GlobalVariable *base_global,
+                                         DenseMap<Function *, Value *> &fn_base,
+                                         SmallPtrSetImpl<const Value *> &known_biased) {
         SmallVector<Use *, 16> uses;
         for (Use &u : g.uses())
             uses.push_back(&u);
@@ -79,10 +92,12 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                 Function *fn = inst->getFunction();
                 Value *&cached = per_fn[fn];
                 if (!cached) {
-                    IRBuilder<NoFolder> b(&fn->getEntryBlock(), fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
-                    Value *base = b.CreateLoad(b.getInt64Ty(), base_global);
+                    Value *base = get_fn_base(fn, base_global, fn_base);
+                    IRBuilder<NoFolder> b(fn->getContext());
+                    b.SetInsertPoint(*cast<Instruction>(base)->getInsertionPointAfterDef());
                     Value *addr = b.CreateOr(base, b.getInt64(guest_addr));
                     cached = b.CreateIntToPtr(addr, g.getType());
+                    known_biased.insert(cached);
                 }
                 u->set(cached);
             } else if (auto *ce = dyn_cast<ConstantExpr>(usr)) {
@@ -95,10 +110,12 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                         Function *fn = inst->getFunction();
                         Value *&cached = per_fn[fn];
                         if (!cached) {
-                            IRBuilder<NoFolder> b(&fn->getEntryBlock(), fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
-                            Value *base = b.CreateLoad(b.getInt64Ty(), base_global);
+                            Value *base = get_fn_base(fn, base_global, fn_base);
+                            IRBuilder<NoFolder> b(fn->getContext());
+                            b.SetInsertPoint(*cast<Instruction>(base)->getInsertionPointAfterDef());
                             Value *addr = b.CreateOr(base, b.getInt64(guest_addr));
                             cached = b.CreateIntToPtr(addr, g.getType());
+                            known_biased.insert(cached);
                         }
                         Instruction *materialized = ce->getAsInstruction();
                         for (unsigned op = 0; op < materialized->getNumOperands(); ++op)
@@ -124,6 +141,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
     struct Moved {
         Function &f;
         GlobalVariable *base_global;
+        const SmallPtrSetImpl<const Value *> &known_biased;
         Value *base = nullptr;
         DenseMap<Value *, Value *> done{};
 
@@ -135,13 +153,27 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             return base;
         }
 
-        static bool is_known_host_root(const Value *pointer) {
+        static bool is_biased_allocator_call(const Value *v) {
+            auto *call = dyn_cast<CallBase>(v);
+            if (!call)
+                return false;
+            const Function *callee = dyn_cast<Function>(call->getCalledOperand()->stripPointerCasts());
+            if (!callee)
+                return false;
+            StringRef n = callee->getName();
+            return n == "port_mac_malloc" || n == "port_mac_calloc" || n == "port_mac_realloc" ||
+                   n == "port_mac_strdup" || n == "window_alloc" || n == "window_pages";
+        }
+
+        bool is_known_host_root(const Value *pointer) const {
             const Value *root = pointer->stripInBoundsOffsets();
-            if (isa<AllocaInst>(root) || isa<GlobalValue>(root))
+            if (isa<AllocaInst>(root) || isa<GlobalValue>(root) || known_biased.count(root) ||
+                is_biased_allocator_call(root))
                 return true;
             const Value *cur = pointer;
             for (unsigned depth = 0; depth < 8; ++depth) {
-                if (isa<AllocaInst>(cur) || isa<GlobalValue>(cur))
+                if (isa<AllocaInst>(cur) || isa<GlobalValue>(cur) || known_biased.count(cur) ||
+                    is_biased_allocator_call(cur))
                     return true;
                 if (auto *op = dyn_cast<Operator>(cur)) {
                     if (op->getOpcode() == Instruction::GetElementPtr ||
@@ -225,14 +257,18 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         Value *pointer = use.get();
         if (!is_default_pointer(pointer))
             return;
-        if (Moved::is_known_host_root(pointer))
+        if (least > 0 && isa<ConstantPointerNull>(pointer))
+            return;
+        if (moved.is_known_host_root(pointer))
             return;
         IRBuilder<NoFolder> b(&at);
         use.set(Moved::translate_if_in_range(b, moved.get_base(), pointer, least));
     }
 
     /* shared.h globals placed at SHARED_AT inside the dynamic 4 GiB guest window. */
-    static void share(Module &m, GlobalVariable *base_global) {
+    static void share(Module &m, GlobalVariable *base_global,
+                      DenseMap<Function *, Value *> &fn_base,
+                      SmallPtrSetImpl<const Value *> &known_biased) {
         static const char *const names[] = {
             "D3D__pDevice",
             "D3D__RenderState",
@@ -266,7 +302,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                     b.CreateRetVoid();
                     appendToGlobalCtors(m, copy, 200);
                 }
-                redirect_global_to_guest(m, *g, at, base_global);
+                redirect_global_to_guest(m, *g, at, base_global, fn_base, known_biased);
                 g->removeDeadConstantUsers();
                 if (g->use_empty())
                     g->eraseFromParent();
@@ -275,7 +311,9 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         }
     }
 
-    static void reach(Module &m, GlobalVariable *base_global) {
+    static void reach(Module &m, GlobalVariable *base_global,
+                      DenseMap<Function *, Value *> &fn_base,
+                      SmallPtrSetImpl<const Value *> &known_biased) {
         const char *list = getenv("HALO2_HOST_IMAGE_VARIABLES");
         if (!list)
             return;
@@ -301,7 +339,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                 continue;
             uint64_t guest_addr = 0;
             if (lookup(g, guest_addr)) {
-                redirect_global_to_guest(m, g, guest_addr, base_global);
+                redirect_global_to_guest(m, g, guest_addr, base_global, fn_base, known_biased);
                 g.removeDeadConstantUsers();
                 if (g.use_empty())
                     g.eraseFromParent();
@@ -312,7 +350,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                 continue;
             uint64_t guest_addr = 0;
             if (lookup(fn, guest_addr)) {
-                redirect_global_to_guest(m, fn, guest_addr, base_global);
+                redirect_global_to_guest(m, fn, guest_addr, base_global, fn_base, known_biased);
                 fn.removeDeadConstantUsers();
                 if (fn.use_empty())
                     fn.eraseFromParent();
@@ -364,14 +402,10 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         IRBuilder<NoFolder> b(ci);
         Value *orig = ci->getCalledOperand();
         Value *as_int = b.CreatePtrToInt(orig, b.getInt64Ty());
-        Value *is_low_guest = b.CreateICmpULT(b.CreateSub(as_int, b.getInt64(least_address)),
-                                              b.getInt64(0x100000000ULL - least_address));
-        Value *in_window = b.CreateSub(as_int, base);
-        Value *is_biased_guest = b.CreateAnd(
-            b.CreateICmpNE(base, b.getInt64(0)),
-            b.CreateICmpULT(b.CreateSub(in_window, b.getInt64(least_address)),
-                            b.getInt64(0x100000000ULL - least_address)));
-        Value *is_guest = b.CreateOr(is_low_guest, is_biased_guest);
+        Value *hi = b.CreateAnd(as_int, b.getInt64(~0xFFFFFFFFULL));
+        Value *hi_is_guest = b.CreateOr(b.CreateICmpEQ(hi, b.getInt64(0)), b.CreateICmpEQ(hi, base));
+        Value *low32 = b.CreateAnd(as_int, b.getInt64(0xFFFFFFFFULL));
+        Value *is_guest = b.CreateAnd(hi_is_guest, b.CreateICmpUGE(low32, b.getInt64(least_address)));
 
         /* Split block: cold guest branch resolves via _h2_dispatch_lookup + switches x28;
            hot host branch executes the original CallInst directly without touching x28. */
@@ -420,8 +454,10 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
 
     PreservedAnalyses run(Module &m, ModuleAnalysisManager &) {
         GlobalVariable *base_global = get_guest_base_global(m);
-        share(m, base_global);
-        reach(m, base_global);
+        DenseMap<Function *, Value *> fn_base;
+        SmallPtrSet<const Value *, 32> known_biased;
+        share(m, base_global, fn_base, known_biased);
+        reach(m, base_global, fn_base, known_biased);
         later(m);
         for (Function &f : m) {
             widths(f);
@@ -434,7 +470,7 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             for (BasicBlock &block : f)
                 for (Instruction &at : block)
                     all.push_back(&at);
-            Moved moved{f, base_global};
+            Moved moved{f, base_global, known_biased, fn_base.lookup(&f)};
             /* Replace any leftover upstream hardcoded 1 TiB GUEST_BIAS constant (e.g. operators.h)
                with the dynamic h2_guest_base loaded lazily at function entry. */
             constexpr uint64_t legacy_bias = 0x10000000000ULL;

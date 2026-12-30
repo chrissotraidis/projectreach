@@ -30,6 +30,42 @@ BRANCH_LABEL = {"b", "bl", "cbz", "cbnz"}
 INVERT_TB = {"tbz": "tbnz", "tbnz": "tbz"}
 SP_READERS = {"add", "sub", "mov", "and", "orr", "adds", "subs"}
 
+# Conservative register-write classification for safe intra-block x27 base reuse.
+NO_GPR_WRITE_OPS = {
+    "cmp", "cmn", "tst", "fcmp", "fcmpe", "fccmp", "fccmpe",
+    "str", "strb", "strh", "stur", "sturb", "sturh", "stp", "stnp",
+    "stlr", "stlrb", "stlrh", "prfm", "nop",
+}
+DST0_ONLY_OPS = {
+    "ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldrsw",
+    "ldur", "ldurb", "ldurh", "ldursb", "ldursh", "ldursw",
+    "ldar", "ldarb", "ldarh",
+    "add", "adds", "sub", "subs", "and", "ands", "orr", "orn", "eor", "eon", "bic", "bics",
+    "mov", "movz", "movk", "movn", "mvn", "neg", "negs", "lsl", "lsr", "asr", "ror",
+    "ubfm", "sbfm", "bfm", "extr", "bfi", "bfxil", "ubfx", "sbfx", "sbfiz", "ubfiz",
+    "csel", "csinc", "csinv", "csneg", "cset", "csetm", "cinc", "cinv", "cneg",
+    "mul", "madd", "msub", "mneg", "umull", "smull", "umaddl", "smaddl", "umsubl", "smsubl",
+    "udiv", "sdiv", "uxtb", "uxth", "sxtb", "sxth", "sxtw",
+    "clz", "rbit", "rev", "rev16", "rev32", "adrp", "adr",
+    "fmov", "fcvt", "fcvtzs", "fcvtzu", "fcvtas", "fcvtau", "fcvtms", "fcvtmu",
+    "fcvtns", "fcvtnu", "fcvtps", "fcvtpu", "scvtf", "ucvtf",
+    "fadd", "fsub", "fmul", "fdiv", "fmadd", "fmsub", "fnmadd", "fnmsub", "fnmul",
+    "fabs", "fneg", "fsqrt", "fcsel", "fmin", "fmax", "fminnm", "fmaxnm",
+    "dup", "ins", "umov", "smov", "movi", "mvni",
+}
+
+
+def gpr_index(tok):
+    tok = tok.strip()
+    if len(tok) >= 2 and tok[0] in ("x", "w") and tok[1:].isdigit():
+        return int(tok[1:])
+    return None
+
+
+def is_vec_reg(tok):
+    tok = tok.strip()
+    return bool(tok) and tok[0] in ("v", "q", "d", "s", "h", "b")
+
 
 def asm_sym(name):
     return name if re.fullmatch(r"[A-Za-z_.$][A-Za-z0-9_.$]*", name) else ('"' + name + '"')
@@ -82,12 +118,36 @@ def text_range(elf, llvm):
 
 
 class Translator:
-    def __init__(self, imports):
+    def __init__(self, imports, barrier_addrs=None):
         self.imports = imports  # guest address -> target asm symbol
+        self.barrier_addrs = barrier_addrs if barrier_addrs is not None else set()
+        self.cached_base = None  # GPR index N currently held in x27 = x28 + uxtw(wN)
+        self.x27_saved = 0
         self.out = []
 
     def emit(self, *lines):
         self.out.extend(lines)
+
+    def invalidate_cache(self):
+        self.cached_base = None
+
+    def update_cache_for_write(self, op, args):
+        if self.cached_base is None:
+            return
+        if op in NO_GPR_WRITE_OPS:
+            return
+        ops = [p.strip() for p in args.split(",")] if args else []
+        if op in ("ldp", "ldnp") and len(ops) >= 2:
+            if gpr_index(ops[0]) == self.cached_base or gpr_index(ops[1]) == self.cached_base:
+                self.cached_base = None
+            return
+        if op in DST0_ONLY_OPS and ops:
+            if not is_vec_reg(ops[0]) and gpr_index(ops[0]) == self.cached_base:
+                self.cached_base = None
+            return
+        if ops and is_vec_reg(ops[0]):
+            return
+        self.cached_base = None
 
     def target(self, text):
         clean = text.split(" <", 1)[0]
@@ -96,14 +156,19 @@ class Translator:
 
     def instruction(self, address, op, args):
         args = (args or "").split("//")[0].strip()
+        if address in self.barrier_addrs:
+            self.cached_base = None
         if op == "nop":
             return
         if op in ("adrp", "adr"):
             dest, rest = args.split(", ", 1)
             value, _ = self.target(rest)
             self.emit(*movc(w(dest), value))
+            if gpr_index(dest) == self.cached_base:
+                self.cached_base = None
             return
         if op in BRANCH_LABEL or op.startswith("b."):
+            self.cached_base = None
             value, match = self.target(args)
             sym = self.imports.get(value)
             if sym and op in ("b", "bl"):
@@ -112,12 +177,14 @@ class Translator:
                 self.emit("\t%s\t%s" % (op, args[:match.start()] + lab(value)))
             return
         if op in INVERT_TB:
+            self.cached_base = None
             value, match = self.target(args)
             skip = "L_%x_s" % address
             self.emit("\t%s\t%s%s" % (INVERT_TB[op], args[:match.start()], skip),
                       "\tb\t" + lab(value), skip + ":")
             return
         if op in ("blr", "br"):
+            self.cached_base = None
             reg = args.strip()
             if reg == "x30":
                 self.emit("\t%s\tx30" % op)
@@ -126,10 +193,12 @@ class Translator:
                           "\t%s\t_h2_dispatch" % ("bl" if op == "blr" else "b"))
             return
         if op == "ret":
+            self.cached_base = None
             self.emit("\tret" if args in ("", "x30") else "\tret\t" + args)
             return
         if op in ("ldr", "ldrsw", "prfm") and "[" not in args and "0x" in args:
             # PC-relative literal load: load 32-bit guest address into x27 and dereference x28 + x27.
+            self.cached_base = None
             dest, rest = args.split(", ", 1)
             value, _ = self.target(rest)
             self.emit(*movc("w27", value), "\tadd\tx27, x28, w27, uxtw", "\t%s\t%s, [x27]" % (op, dest))
@@ -139,17 +208,28 @@ class Translator:
             base, rest, bang = match.group(1), match.group(2), match.group(3)
             if base == "sp":
                 self.emit("\t%s\t%s" % (op, args))
+                self.update_cache_for_write(op, args)
                 return
             post = args[match.end():].startswith(",")
+            bnum = int(base[1:])
             new = args[:match.start()] + "[x27%s]%s" % (rest, bang) + args[match.end():]
-            self.emit("\tadd\tx27, x28, %s, uxtw" % w(base), "\t%s\t%s" % (op, new))
+            if self.cached_base == bnum and not bang and not post:
+                self.x27_saved += 1
+                self.emit("\t%s\t%s" % (op, new))
+            else:
+                self.emit("\tadd\tx27, x28, %s, uxtw" % w(base), "\t%s\t%s" % (op, new))
+                self.cached_base = None if (bang or post) else bnum
             if bang or post:
                 self.emit("\tmov\t%s, w27" % w(base))
+                self.cached_base = None
+            else:
+                self.update_cache_for_write(op, args)
             return
         operands = [part.strip() for part in args.split(",")] if args else []
         if operands and op in SP_READERS:
             dest = operands[0]
             if dest == "sp" and "sp" not in operands[1:]:
+                self.cached_base = None
                 source = operands[1]
                 rest = args.split(",", 2)[2] if len(operands) > 2 else None
                 self.emit("\tadd\tx27, x28, %s, uxtw" % w(source),
@@ -157,10 +237,13 @@ class Translator:
                 return
             if dest != "sp" and "sp" in operands[1:]:
                 self.emit("\t%s\t%s" % (op, args), "\tmov\t%s, %s" % (w(dest), w(dest)))
+                if gpr_index(dest) == self.cached_base:
+                    self.cached_base = None
                 return
         if re.search(r"\b[xw]2[78]\b", args):
             raise SystemExit("guest uses reserved register at %x: %s %s" % (address, op, args))
         self.emit("\t%s\t%s" % (op, args) if args else "\t" + op)
+        self.update_cache_for_write(op, args)
 
 
 def main():
@@ -191,6 +274,17 @@ def main():
             else:
                 missing_syms[addr] = guest_name
 
+    # Route guest memcpy/memmove/memset/memcmp to Apple Silicon native wrappers in h2_runtime.s
+    # instead of translated per-iteration x27/x28 loops from h2_memory.s.
+    for gname, hsym in (
+        ("memcpy", "_h2_guest_memmove"),
+        ("memmove", "_h2_guest_memmove"),
+        ("memset", "_h2_guest_memset"),
+        ("memcmp", "_h2_guest_memcmp"),
+    ):
+        if gname in syms:
+            imports[syms[gname]] = hsym
+
     text_start, text_end, exec_sections = text_range(options.elf, options.llvm_bin)
     text_size = text_end - text_start
 
@@ -198,29 +292,40 @@ def main():
     for sec in exec_sections:
         cmd.append("--section=" + sec)
     cmd.append(options.elf)
-    dis = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+    dis = subprocess.run(cmd, check=True, capture_output=True, text=True)
 
-    t = Translator(imports)
-    seen = []
-    for raw in dis.stdout:
-        line = raw.rstrip("\n")
-        match = LINE.match(line)
+    decoded = []
+    barrier_addrs = set(syms.values())
+    for raw in dis.stdout.splitlines():
+        match = LINE.match(raw)
         if not match:
             continue
         address = int(match.group(1), 16)
         if not (text_start <= address < text_end):
             continue
+        op = match.group(2)
+        args = (match.group(3) or "").split("//")[0].strip()
+        decoded.append((address, op, args))
+        if op in BRANCH_LABEL or op in INVERT_TB or op.startswith("b."):
+            clean = args.split(" <", 1)[0]
+            ms = list(ADDR.finditer(clean))
+            if ms:
+                barrier_addrs.add(int(ms[-1].group(1), 16))
+
+    t = Translator(imports, barrier_addrs=barrier_addrs)
+    seen = []
+    for address, op, args in decoded:
         seen.append(address)
         t.emit(lab(address) + ":")
         if address in imports:
+            t.invalidate_cache()
             t.emit("\tb\t" + asm_sym(imports[address]))
             continue
         if address in missing_syms:
+            t.invalidate_cache()
             t.emit(*movc("w0", address), "\tb\t_h2_missing_import")
             continue
-        t.instruction(address, match.group(2), match.group(3))
-    if dis.wait():
-        raise SystemExit("llvm-objdump failed")
+        t.instruction(address, op, args)
 
     with open(options.out, "w") as out:
         out.write("// generated by scripts/halo2/translate.py; do not edit or share\n")
@@ -267,7 +372,8 @@ def main():
             out.write("\t.long\t%s\n" % offset)
         out.write("\t.globl _h2_text_start\n\t.set _h2_text_start, 0x%x\n" % text_start)
         out.write("\t.globl _h2_text_slots\n\t.set _h2_text_slots, %d\n" % (text_size // 4))
-    print("translated %d instructions, %d imports, %d missing stubs" % (len(seen), len(imports), len(missing_syms)))
+    print("translated %d instructions, %d imports, %d missing stubs, %d redundant add x27 elided" % (
+        len(seen), len(imports), len(missing_syms), t.x27_saved))
 
 
 if __name__ == "__main__":

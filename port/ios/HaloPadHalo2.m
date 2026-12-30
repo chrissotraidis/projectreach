@@ -206,7 +206,10 @@ BOOL HPHalo2BackupSaves(NSError **error)
 				NSString *src = [saves stringByAppendingPathComponent:item];
 				NSString *dst = [dest stringByAppendingPathComponent:item];
 				if (![files copyItemAtPath:src toPath:dst error:error])
+				{
+					[files removeItemAtPath:dest error:nil];
 					return NO;
+				}
 			}
 		}
 	}

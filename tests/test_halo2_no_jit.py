@@ -68,6 +68,59 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             t.instruction(0x20000018, 'mov', 'x28, x0')
 
+    def test_translator_reuses_x27_base_safely_within_basic_blocks(self):
+        mod = load_translator()
+        t = mod.Translator(imports={}, barrier_addrs={0x2000010c})
+
+        # Consecutive loads from x1 without modifying x1 reuse x27.
+        t.instruction(0x20000100, 'ldr', 'w0, [x1, #8]')
+        t.instruction(0x20000104, 'ldr', 'w2, [x1, #12]')
+        self.assertEqual(t.out[-3:], [
+            '\tadd\tx27, x28, w1, uxtw',
+            '\tldr\tw0, [x27, #8]',
+            '\tldr\tw2, [x27, #12]',
+        ])
+        self.assertEqual(t.x27_saved, 1)
+
+        # Store does not modify x1 -> still reuses x27.
+        t.instruction(0x20000108, 'str', 'w2, [x1, #16]')
+        self.assertEqual(t.out[-1], '\tstr\tw2, [x27, #16]')
+        self.assertEqual(t.x27_saved, 2)
+
+        # Branch target barrier at 0x2000010c forces reload of x27.
+        t.instruction(0x2000010c, 'ldr', 'w3, [x1, #20]')
+        self.assertEqual(t.out[-2:], ['\tadd\tx27, x28, w1, uxtw', '\tldr\tw3, [x27, #20]'])
+
+        # Load overwriting base x1 invalidates cache for the next load.
+        t.instruction(0x20000110, 'ldr', 'w1, [x1, #24]')
+        t.instruction(0x20000114, 'ldr', 'w4, [x1, #0]')
+        self.assertEqual(t.out[-3:], [
+            '\tldr\tw1, [x27, #24]',
+            '\tadd\tx27, x28, w1, uxtw',
+            '\tldr\tw4, [x27, #0]',
+        ])
+
+        # Pre-index writeback invalidates cache.
+        t.instruction(0x20000118, 'ldr', 'w5, [x1, #4]!')
+        t.instruction(0x2000011c, 'ldr', 'w6, [x1, #0]')
+        self.assertEqual(t.out[-2:], ['\tadd\tx27, x28, w1, uxtw', '\tldr\tw6, [x27, #0]'])
+
+    def test_loop5_neon_indexed_skinning_and_native_mem_safeguards(self):
+        vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
+        self.assertIn('H2_OP_DOT4_IDX_B', vjit_c)
+        self.assertIn('H2_OP_INDEXED_FAST', vjit_c)
+        self.assertIn('H2_OP_ADDRESS', vjit_c)
+        self.assertIn('vcvtmq_s32_f32', vjit_c)
+        self.assertIn('h2_copy_row_n', vjit_c)
+        self.assertIn('h2_rows_run_1', vjit_c)
+        rt_s = (PORT_H2 / 'h2_runtime.s').read_text()
+        self.assertIn('_h2_guest_memmove:', rt_s)
+        self.assertIn('_h2_guest_memset:', rt_s)
+        self.assertIn('_h2_guest_memcmp:', rt_s)
+        bias_cpp = (PORT_H2 / 'pass/h2_host_bias.cpp').read_text()
+        self.assertIn('known_biased', bias_cpp)
+        self.assertIn('is_biased_allocator_call', bias_cpp)
+
     def test_bundled_ffmpeg_has_no_jit_or_homebrew_deps(self):
         import subprocess
         ff_root = ROOT / 'ref/halo2-build/ffmpeg/out'

@@ -927,7 +927,7 @@ static UIView *chooser_pill(NSString *text, UIColor *color)
 		UIView *halo2 = [self cardTitle:@"Halo 2" platform:[h2build[@"candidate"] boolValue] ? @"XBOX · PREVIEW" : @"XBOX · EXPERIMENTAL"
 			symbol:@"gamecontroller.fill" accent:amber
 			version:[NSString stringWithFormat:@"halo2-decompiled %@ · Metal", h2label]
-			about:@"The original 2004 Xbox campaign, from your own retail disc."
+			about:@"The original 2004 Xbox campaign, split-screen and system link, from your own retail disc."
 			ready:h2_ready status:h2_ready ? @"Ready to play" : @"Add your Halo 2 disc image first"
 			play:h2_ready ? @"Play Halo 2" : @"Add Your Halo 2 Disc" identifier:@"engine.halo2" action:@selector(chooseHalo2)
 			last:[last isEqual:@"halo2"] extra:[self halo2DisplayChoice] button:&halo2_play];

@@ -219,3 +219,18 @@
   - Rebuilt all 3 Apple SDKs (`maccatalyst`, `iphonesimulator`, `iphoneos`, `332/332` imports) + `generated/final-mac/HaloPad-mac.zip` (33 MiB) and `generated/final-ios/HaloPad.ipa` (35 MiB): Mac `codesign --verify --deep --strict` OK, `0` Homebrew deps, `0` JIT/`execv` symbols.
   - CE gate: `/usr/bin/python3 -m unittest discover -s tests -p 'test_xbox_*.py'` **494/494 PASS**; `scripts/check-repo-safety.sh` **PASS**; `ref/halo2-decompiled` **CLEAN**.
   - Live Mac Catalyst 4P Split-Screen Coagulation (`HALO2_PORT_SPLIT_SCREEN_DETAIL=1`): `30.01 FPS`, `10.60 ms` CPU, `3.21 ms` vtx, `20,068` tris, `9,377,280` bytes live stereo PCM (`rms=990.2`, `peak=26,291`), flat `1` kqueue FD across 50.5s (`docs/artifacts/2026-12-30/halo2-loop4/l4_4p_coag.png`).
+
+
+## 2026-12-30 — Loop 5 Profile-Guided Optimization & Dual-Simulator Verification (R1–R5)
+- **Profiled live 4P Coagulation with `sample`**, identifying `h2_step_generic` (`155` samples — scalar `port_address_step` `floorf` loop on bone-skinned `constant == 2` + `bl _memcpy` on 64-byte row copies + `s->position` bypass), `h2_text` (`235` samples), and `port_vk_record_places` (`160` samples).
+- **Optimizations & fixes applied:**
+  1. `port/halo2/h2_no_vertex_jit.c`: Precomputed `PORT_ROW_WHOLE` once per `ARL` via 4-wide NEON `vcvtmq_s32_f32`; added `H2_OP_ADDRESS`, `H2_OP_DOT{4,3,H}_IDX_B` (uniform-bone `vmulq_laneq_f32` fast path + dual-issue scalar `MOVE`), `H2_OP_INDEXED_FAST`, inline `s->position`/`s->position_back`, `h2_copy_row_n` (eliminating external `bl _memcpy` calls), and `h2_rows_run_1` for 1-group quads/particles/HUD.
+  2. `port/halo2/pass/h2_host_bias.cpp`: Added `known_biased` + single `fn_base` load per function so redirected globals (`D3D__*`, `?g_*`) are never double-checked; skipped `ConstantPointerNull` in `operand()`; added `is_biased_allocator_call()` (`port_mac_malloc`/`calloc`/`realloc`/`strdup`, `window_alloc`, `window_pages`); streamlined `rewrite_indirect_call()` high-32-bit guest range check.
+  3. `port/halo2/h2_runtime.s` + `scripts/halo2/translate.py`: Added native Apple Silicon `_h2_guest_memmove`, `_h2_guest_memset`, `_h2_guest_memcmp` wrappers and conservative intra-block `x27` base-register reuse (**10,250** redundant `add x27` elided across 1,131,107 guest instructions).
+  4. `port/ios/HaloPadHalo2.m` + `port/ios/HaloPadXbox.m`: Cleaned up partial backup directory if `HPHalo2BackupSaves` fails mid-copy; updated Halo 2 card subtitle to include split-screen and System Link.
+- **Verification & Evidence:**
+  - `HALO2_PORT_VERTEX_CODE=check`: **2,900,000** Cairo Station 2P Co-op blocks (~46.4M vertices) + **2,800,000** 4P Coagulation blocks (~44.8M vertices) verified **0 mismatches, 0 fallbacks**.
+  - Warm-cache interleaved A-B-A-B on Cairo Station 2P Co-op: `vtx` **`5.14 → 4.77 ms` (`-7.3%`)**; `sample` showed `h2_step_generic` dropped **-68.4%** (`155 → 49`), `h2_rows_run_short` **-61%** (`54 → 21`), and `_platform_memmove` dropped out of top self-time.
+  - Live Mac Catalyst 4P Coagulation on final package: `30.01 FPS`, `1.94 ms` rec, `3.41 ms` vtx, `8.97 MB` live stereo PCM (`rms=1306.4`, `peak=26537`), flat `1` kqueue FD across 47.2s.
+  - Live dual-Simulator verification on fresh Loop 4+5 `HaloPad.app`: **iPad Pro 13-inch (M5)** (`30 FPS` Title -> Campaign Options -> `0.9%` BG CPU -> clean resume) & **iPhone 17 Pro** (Halo 2 card -> Title -> `0.8%` BG CPU -> clean resume).
+  - Final gate: `test_halo2_*.py` **22/22 PASS**, `test_xbox_*.py` **494/494 PASS**, `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**, `generated/final-mac/HaloPad-mac.zip` (33 MiB) & `generated/final-ios/HaloPad.ipa` (35 MiB) strict codesign OK, `0` Homebrew deps, `0` JIT/`execv` symbols.
