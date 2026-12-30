@@ -119,3 +119,29 @@
 - **P5 & P6 (Simulators + Final Regression Gate):**
   - Verified 16:9 Widescreen + Bink + `Fill Screen` + background CPU parking across Mac Catalyst, **iPad Pro 13-inch (M5)** Simulator, and **iPhone 17 Pro** Simulator (`docs/artifacts/2026-12-29/halo2-polish/P5/*.png`).
   - Final `scripts/builder/build.sh --xbox-only --mac` PASS, `test_xbox_*.py` **494/494 PASS**, `test_halo2_*.py` **13/13 PASS**, 3-SDK `nm` no-JIT audit PASS, `scripts/check-repo-safety.sh` PASS, `ref/halo2-decompiled/` clean.
+
+
+## 2026-12-30 — D1–D8 Deep Engineering, Round-2 NEON Optimization & Stress-Test Marathon
+
+- **D1 (Deep Input & Controls Audit) — PASS:**
+  - Upgraded `port/halo2/h2_apple_window.m` to publish all 4 hardware `GCController`s (`g_gamepad_claimed[4]` for 2–4p split-screen with clean `port_gamepad_disconnect` on unplug, touch merged on port 0) and emit `EV_FOCUS` -> `port_window_on_focus(0/1)` on background/foreground.
+  - Added `pressesCancelled:withEvent:` and F12 pointer-unlock mouse button release (`1, 2, 3`) in `port/ios/HaloPadHalo2.m`.
+- **D2 (Real CPU Profiling & Round-2 Engine Optimization) — PASS:**
+  - 8s 1ms `sample` on live 3D gameplay identified `port_rows_loops` at 46% of HaloPad active CPU (`863` samples).
+  - Implemented zero-JIT bit-exact batched-NaN NEON vertex evaluator in `port/halo2/h2_no_vertex_jit.c` (`-O3 -mcpu=apple-a12 -ffp-contract=off`, no `h2_host_bias`, zero `PROT_EXEC`), elided host-global/alloca GEP bias checks + added lazy `h2_guest_base` loading in `port/halo2/pass/h2_host_bias.cpp`, added `-mcpu=apple-a12` in `scripts/halo2/build-apple.py`, and removed the stale `HALO2_PORT_VERTEX_CODE=0` override in `port/halo2/h2_apple_window.m`.
+  - Verified **700,000+ vertex blocks (>11M vertices) bit-exact** (`HALO2_PORT_VERTEX_CODE=check`, 0 mismatches, 0 fallbacks) and **`HALO2_PORT_GRAPHICS_CHECK=1` = 0 differing pixels byte-for-byte**.
+  - On 43k-triangle 3D scenes: `vertex` dropped **8.78 -> 4.94 ms (-43.7%)**, total `cpu` dropped **16.52 -> 11.94 ms (-27.7%)**, idle frame headroom (`pace`) rose to **21.57 ms (65% of 33.33 ms budget)** at locked **30.02 FPS**. Updated `docs/HALO2-PERF.md`.
+- **D3 (Campaign & Cairo Station Combat on Mac Catalyst) — PASS:**
+  - Verified **Cairo Station (`01b_spacestation`)** 2-player cooperative cutscene + live station gameplay at **30.00 / 30.00 FPS** (`cpu = 12.09 ms`, `vertex = 5.16 ms`), plus Solo Campaign Resume (`01a_tutorial` Armory), Pause menu, and Relaunch -> Continue (`docs/artifacts/2026-12-29/halo2-deep/D3/*.png`).
+- **D4 (Multiplayer Maps Stress Test) — PASS:**
+  - Verified 4 classic multiplayer maps at locked **30.00 FPS**: **Lockout** (`4.35 ms` CPU, `1.00 ms` vertex), **Beaver Creek / Ivory Tower** (`8.05 ms` CPU, `2.08 ms` vertex), **Zanzibar** (`12.53 ms` CPU, `4.49 ms` vertex), and **Coagulation** (`6.17 ms` CPU, `1.61 ms` vertex), plus `HALO2_PORT_GRAPHICS_CHECK=1` across 153+ frames (`docs/artifacts/2026-12-29/halo2-deep/D4/*.png`).
+- **D5 (End-to-End iOS Device `.ipa` Build & Deep Bundle Audit) — PASS:**
+  - Built `generated/builder-ios/HaloPad.ipa` (**35.15 MiB**) via `scripts/builder/build.sh --xbox-only --ipa`. Verified bundled `Frameworks/{MoltenVK,libavcodec,libavutil}.framework` (`@rpath`, zero Homebrew/host leaks), `Notices/{FFmpeg-LGPL-2.1.txt,MoltenVK-LICENSE.txt,THIRD-PARTY-NOTICES.txt,manifest.json}`, `extended-virtual-addressing` + `increased-memory-limit` entitlements, strict `codesign --verify --deep --strict` PASS, and zero-JIT `libhalopad-halo2.a` (`iphoneos`).
+- **D6 (Simulators: Live Import UI, Rotation & Full `⋯` Menu Walkthrough) — PASS:**
+  - Verified live invalid-disc rejection UI (`HALOPAD_HALO2_IMPORT`, `Documents/Halo 2` untouched).
+  - On **iPad Pro 13-inch (M5)** Simulator (`device_open` + bound `agent-device`): verified live `Fill Screen` ON/OFF, `Display → Show FPS Counter` (**30 FPS** live!), `Help → About HaloPad`, `Switch Edition…`, and live mid-game Portrait ↔ Landscape rotation (`1032x1376 ↔ 1376x1032`) with attract-mode Bink cinematics playing at 30 FPS (`docs/artifacts/2026-12-29/halo2-deep/D6/*.png`).
+  - On **iPhone 17 Pro** Simulator: verified Halo 2 card launch, background/foreground resume onto live Halo 2 3D title screen with touch overlay, and parked background CPU (`1.5–3.6%` iPad, `2.9%` iPhone).
+- **D7 (Extended Multi-Map Stability & Memory Soak Test) — PASS:**
+  - 105-second continuous soak across 6 level transitions (`Main Menu → Lockout → Zanzibar → Coagulation`, 3,882 frames, 1,516 steady 3D frames): flat RSS (`515.9 -> 534.9 MiB`, zero leak), zero faults/errors, **30.01 FPS** median, **8.19 ms** median CPU (`p95 = 14.20 ms`), **2.14 ms** median vertex (`docs/artifacts/2026-12-29/halo2-deep/D7/d7_soak.{log,times}`).
+- **D8 (Final Regression Gate & Commit) — PASS:**
+  - Rebuilt & verified `0.1s` incremental cache reuse across all 3 Apple SDKs (`maccatalyst`, `iphonesimulator`, `iphoneos`), `test_xbox_*.py` **494/494 PASS**, `test_halo2_*.py` **16/16 PASS**, `ref/halo2-decompiled/` git-clean, `scripts/check-repo-safety.sh` **PASS**.

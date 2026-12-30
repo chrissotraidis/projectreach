@@ -29,3 +29,38 @@ Measured on Apple M2 (Mac Catalyst sandboxed `HaloPad.app`, retail Halo 2 disc, 
 | **`HALO2_PORT_GRAPHICS_CHECK=1`** | 0 differing pixels | **0 differing pixels** | Byte-for-byte exact |
 
 Raw CSVs & logs: `docs/artifacts/2026-12-29/halo2-polish/P2/{clean_base,second_thread,opt_cool,opt_light}_times.txt` and `opt_check.log`.
+
+---
+
+## Round-2 Profiling & Optimization (`D2`)
+
+An 8-second 1 ms macOS `sample` profile on live 3D gameplay (`docs/artifacts/2026-12-29/halo2-deep/D2/sample_armory.txt`) identified `port_rows_loops` as **46% of all active HaloPad CPU (`863` samples)**, followed by `h2_text` (`163`), `port_assemble_named` (`139`), and `port_program_run_rows` (`124`). Disassembly revealed two structural bottlenecks:
+- Every `fmul`/`fadd` in `port_rows_loops` emitted 1–2 NEON-to-GPR NaN reductions (`fcmeq + mvn + umaxv + fmov + tbnz`, plus a redundant `fcmeq + bic + addv + fmov + cbnz` in `port_row_mul`), stalling the Apple Silicon FP-to-GPR bridge up to **44 times per DOT4 step**.
+- `port/halo2/pass/h2_host_bias.cpp` did not recognize `ConstantExpr` GEPs rooted at host `GlobalValue`s (`port_row_shape`, `port_program_blocks`), emitting dynamic-base range checks (`orr + lsr + cmp + csel`) on host globals and eagerly loading `h2_guest_base` in pure-host functions.
+
+### Round-2 Changes Applied
+
+1. **Zero-JIT Bit-Exact Batched-NaN NEON Vertex Evaluator (`port/halo2/h2_no_vertex_jit.c`):**
+   - Replaced the stub with a 100% AOT-compiled ARM64 NEON row evaluator (`-O3 -mcpu=apple-a12 -ffp-contract=off`, no `h2_host_bias`, zero `PROT_EXEC`, zero JIT).
+   - Unrolls all 4 vertex groups (16 vertices) across NEON pipes with zero per-op FP-to-GPR stalls, accumulating a single NEON `nan_ok = vandq_u32(nan_ok, vceqq_f32(r, r))` mask across the block and returning `0` on any NaN so `graphics_program_rows.c` transparently reruns that block through exact `port_rows_loops`.
+   - Removed the stale `setenv("HALO2_PORT_VERTEX_CODE", "0", 1)` override in `port/halo2/h2_apple_window.m` so the AOT NEON evaluator runs by default while honoring `HALO2_PORT_VERTEX_CODE=check` and `HALO2_PORT_VERTEX_CODE=0`.
+2. **Host-Global GEP Elision & Lazy `h2_guest_base` (`port/halo2/pass/h2_host_bias.cpp`):**
+   - Added `is_known_host_root()` covering `GlobalValue`, `AllocaInst`, and `GEP`/`BitCast` chains (`ConstantExpr` or instruction) rooted at them, avoiding unnecessary GEP cloning and dynamic-base range checks on host memory.
+   - Loaded `h2_guest_base` lazily so pure-host functions avoid reserving a register for it.
+3. **Apple Silicon Codegen Target (`scripts/halo2/build-apple.py`):**
+   - Added `-mcpu=apple-a12` (minimum CPU for iOS 17.4+ and all Apple Silicon Macs) to host C and Objective-C builds.
+
+### Round-2 Measured Results (Heavy 3D ~43k-Triangle Scene, Apple M2)
+
+| Metric | Pre-D2 (P2 baseline, 42.9k tris) | D2 (`h2_host_bias` + `-mcpu=apple-a12`, `VERTEX_CODE=0`) | D2 Full (Batched-NaN NEON, `VERTEX_CODE=1`) | Total D2 Improvement |
+| --- | ---: | ---: | ---: | ---: |
+| **Frame Rate (median / mean)** | 30.00 / 30.00 FPS | 30.00 / 30.01 FPS | **30.02 / 30.01 FPS** | Locked 30 FPS |
+| **Vertex stage (`vertex`, med)** | 8.78 ms | 6.90 ms | **4.94 ms** | **-43.7%** |
+| **Total CPU / frame (`cpu`, med)** | 16.52 ms | 13.06 ms | **11.94 ms** | **-27.7%** |
+| **Idle frame headroom (`pace`, med)** | 16.71 ms | 20.31 ms | **21.57 ms** | **+4.86 ms (+29.1%)** |
+| **Vulkan `record` (med)** | 3.27 ms | 2.72 ms | **2.89 ms** | **-11.6%** |
+| **Metal `present` (med)** | 0.34 ms | 0.23 ms | **0.29 ms** | **-14.7%** |
+| **`HALO2_PORT_VERTEX_CODE=check`** | — | — | **700,000+ blocks (>11M vertices), 0 mismatches, 0 fallbacks** | **100% bit-exact** |
+| **`HALO2_PORT_GRAPHICS_CHECK=1`** | 0 differing pixels | — | **0 differing pixels byte-for-byte** | **100% pixel-exact** |
+
+Raw artifacts: `docs/artifacts/2026-12-29/halo2-deep/D2/{sample_armory,sample_armory_d2_after}.txt`, `d2_armory_check.log`, `d2_ab_{before,after_clean}.txt`.

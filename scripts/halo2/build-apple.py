@@ -310,7 +310,7 @@ def build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, jo
     finally:
         os.chdir(old_cwd)
 
-    base = [str(LLVM22 / 'clang'), '-target', target, '-isysroot', sdk_path, *extra,
+    base = [str(LLVM22 / 'clang'), '-target', target, '-mcpu=apple-a12', '-isysroot', sdk_path, *extra,
             '-std=gnu11', '-O3', '-w', '-D_DARWIN_C_SOURCE',
             '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return']
     plugin_flag = f'-fpass-plugin={host_bias_pass}'
@@ -346,11 +346,17 @@ def build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, jo
     jobs_list.append((ROOT / 'port/halo2/h2_apple_compat.c', obj_dir / 'h2_apple_compat.o',
                       [*plugged, '-I', str(UPSTREAM / 'port/macos/host')]))
     jobs_list.append((ROOT / 'port/halo2/h2_apple_memory.c', obj_dir / 'h2_apple_memory.o', base))
-    jobs_list.append((ROOT / 'port/halo2/h2_no_vertex_jit.c', obj_dir / 'h2_no_vertex_jit.o', base))
+    no_jit_flags = [*base, '-DPORT_LOW_LINK', '-ffp-contract=off', '-fsigned-char',
+                    '-I', str(UPSTREAM / 'port/graphics'), '-I', str(UPSTREAM / 'port/platform'),
+                    '-I', str(UPSTREAM / 'port/runtime'), '-I', str(UPSTREAM / 'port/compat/not_x86'),
+                    '-I', str(UPSTREAM / 'port/macos/host'),
+                    '-include', str(UPSTREAM / 'port/compat/not_x86/x86_names.h'),
+                    '-include', str(UPSTREAM / 'port/macos/host/compat.h')]
+    jobs_list.append((ROOT / 'port/halo2/h2_no_vertex_jit.c', obj_dir / 'h2_no_vertex_jit.o', no_jit_flags))
     jobs_list.append((ROOT / 'port/halo2/h2_apple_audio.c', obj_dir / 'h2_apple_audio.o',
                       [*base, '-I', str(UPSTREAM / 'port/macos/sound'), '-I', str(UPSTREAM / 'port/sound')]))
     # UIKit + Metal + GameController host (Apple clang for ObjC ARC)
-    objc_cmd = ['xcrun', 'clang', '-target', target, '-isysroot', sdk_path, *extra,
+    objc_cmd = ['xcrun', 'clang', '-target', target, '-mcpu=apple-a12', '-isysroot', sdk_path, *extra,
                 '-O3', '-fobjc-arc',
                 '-I', str(ROOT / 'port/halo2'), '-I', str(UPSTREAM / 'port/window'),
                 '-I', str(UPSTREAM / 'port/runtime')]

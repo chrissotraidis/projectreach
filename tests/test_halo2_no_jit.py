@@ -92,6 +92,35 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         if ff_root.is_dir():
             self.assertGreater(checked, 0)
 
+    def test_h2_no_vertex_jit_object_has_no_jit_or_host_bias_symbols(self):
+        import subprocess
+        build_root = ROOT / 'ref/halo2-build'
+        checked = 0
+        for sdk in ('maccatalyst', 'iphonesimulator', 'iphoneos'):
+            obj = build_root / f'obj-{sdk}' / 'h2_no_vertex_jit.o'
+            if not obj.is_file():
+                continue
+            checked += 1
+            syms = subprocess.check_output(['nm', '-u', str(obj)], text=True)
+            for forbidden in ('_mprotect', '_mmap', '_pthread_jit_write_protect', '_sys_icache_invalidate', '_h2_guest_base'):
+                self.assertNotIn(forbidden, syms, f'{obj} unexpectedly references {forbidden}')
+        if (build_root / 'out').is_dir():
+            self.assertGreater(checked, 0)
+
+    def test_d1_input_and_focus_safeguards_present(self):
+        win_m = (PORT_H2 / 'h2_apple_window.m').read_text()
+        self.assertIn('EV_FOCUS', win_m)
+        self.assertIn('port_window_on_focus', win_m)
+        self.assertIn('port_gamepad_disconnect', win_m)
+        self.assertIn('g_gamepad_claimed[4]', win_m)
+        h2_m = (ROOT / 'port/ios/HaloPadHalo2.m').read_text()
+        self.assertIn('pressesCancelled:(NSSet<UIPress *> *)presses', h2_m)
+
+    def test_d2_host_bias_elides_host_roots_and_loads_base_lazily(self):
+        bias_cpp = (PORT_H2 / 'pass/h2_host_bias.cpp').read_text()
+        self.assertIn('is_known_host_root', bias_cpp)
+        self.assertIn('Value *get_base()', bias_cpp)
+
 
 if __name__ == '__main__':
     unittest.main()

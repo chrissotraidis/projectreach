@@ -123,8 +123,37 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
 
     struct Moved {
         Function &f;
-        Value *base;
+        GlobalVariable *base_global;
+        Value *base = nullptr;
         DenseMap<Value *, Value *> done{};
+
+        Value *get_base() {
+            if (!base) {
+                IRBuilder<NoFolder> entry(&f.getEntryBlock(), f.getEntryBlock().getFirstInsertionPt());
+                base = entry.CreateLoad(entry.getInt64Ty(), base_global);
+            }
+            return base;
+        }
+
+        static bool is_known_host_root(const Value *pointer) {
+            const Value *root = pointer->stripInBoundsOffsets();
+            if (isa<AllocaInst>(root) || isa<GlobalValue>(root))
+                return true;
+            const Value *cur = pointer;
+            for (unsigned depth = 0; depth < 8; ++depth) {
+                if (isa<AllocaInst>(cur) || isa<GlobalValue>(cur))
+                    return true;
+                if (auto *op = dyn_cast<Operator>(cur)) {
+                    if (op->getOpcode() == Instruction::GetElementPtr ||
+                        op->getOpcode() == Instruction::BitCast) {
+                        cur = op->getOperand(0);
+                        continue;
+                    }
+                }
+                break;
+            }
+            return false;
+        }
 
         static Value *translate_if_in_range(IRBuilder<NoFolder> &b, Value *base, Value *pointer, uint64_t least) {
             Value *value = b.CreatePtrToInt(pointer, b.getInt64Ty());
@@ -137,15 +166,18 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             auto found = done.find(pointer);
             if (found != done.end())
                 return found->second;
-            if (isa<AllocaInst>(pointer) || isa<GlobalValue>(pointer))
+            if (is_known_host_root(pointer))
                 return done[pointer] = pointer;
             if (auto *gep = dyn_cast<GetElementPtrInst>(pointer)) {
+                Value *orig_base = gep->getPointerOperand();
+                Value *new_base = of(orig_base);
+                if (new_base == orig_base)
+                    return done[pointer] = pointer;
                 auto *copy = cast<GetElementPtrInst>(gep->clone());
                 copy->setNoWrapFlags(GEPNoWrapFlags::none());
                 copy->insertAfter(gep->getIterator());
-                done[pointer] = copy;
-                copy->setOperand(0, of(gep->getPointerOperand()));
-                return copy;
+                copy->setOperand(0, new_base);
+                return done[pointer] = copy;
             }
             if (auto *phi = dyn_cast<PHINode>(pointer)) {
                 PHINode *copy = PHINode::Create(phi->getType(), phi->getNumIncomingValues(), "", phi->getIterator());
@@ -156,9 +188,12 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             }
             if (auto *select = dyn_cast<SelectInst>(pointer)) {
                 Value *yes = of(select->getTrueValue()), *no = of(select->getFalseValue());
+                if (yes == select->getTrueValue() && no == select->getFalseValue())
+                    return done[pointer] = pointer;
                 IRBuilder<NoFolder> b(select);
                 return done[pointer] = b.CreateSelect(select->getCondition(), yes, no);
             }
+            Value *bval = get_base();
             IRBuilder<NoFolder> b(f.getContext());
             if (auto *at = dyn_cast<Instruction>(pointer)) {
                 auto place = at->getInsertionPointAfterDef();
@@ -167,10 +202,10 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                 b.SetInsertPoint(*place);
                 b.SetCurrentDebugLocation(at->getDebugLoc());
             } else {
-                auto after_base = cast<Instruction>(base)->getInsertionPointAfterDef();
+                auto after_base = cast<Instruction>(bval)->getInsertionPointAfterDef();
                 b.SetInsertPoint(*after_base);
             }
-            return done[pointer] = translate_if_in_range(b, base, pointer, 0);
+            return done[pointer] = translate_if_in_range(b, bval, pointer, 0);
         }
     };
 
@@ -186,15 +221,14 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
         use.set(moved.of(pointer));
     }
 
-    static void operand(Instruction &at, Value *base, Use &use, uint64_t least) {
+    static void operand(Moved &moved, Instruction &at, Use &use, uint64_t least) {
         Value *pointer = use.get();
         if (!is_default_pointer(pointer))
             return;
-        const Value *root = pointer->stripInBoundsOffsets();
-        if (isa<AllocaInst>(root) || isa<GlobalValue>(root))
+        if (Moved::is_known_host_root(pointer))
             return;
         IRBuilder<NoFolder> b(&at);
-        use.set(Moved::translate_if_in_range(b, base, pointer, least));
+        use.set(Moved::translate_if_in_range(b, moved.get_base(), pointer, least));
     }
 
     /* shared.h globals placed at SHARED_AT inside the dynamic 4 GiB guest window. */
@@ -400,20 +434,18 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
             for (BasicBlock &block : f)
                 for (Instruction &at : block)
                     all.push_back(&at);
-            IRBuilder<NoFolder> entry(&f.getEntryBlock(), f.getEntryBlock().getFirstInsertionPt());
-            Value *base = entry.CreateLoad(entry.getInt64Ty(), base_global);
+            Moved moved{f, base_global};
             /* Replace any leftover upstream hardcoded 1 TiB GUEST_BIAS constant (e.g. operators.h)
-               with the dynamic h2_guest_base loaded at function entry. */
+               with the dynamic h2_guest_base loaded lazily at function entry. */
             constexpr uint64_t legacy_bias = 0x10000000000ULL;
             for (Instruction *one : all) {
                 for (unsigned i = 0; i < one->getNumOperands(); ++i) {
                     if (auto *ci = dyn_cast<ConstantInt>(one->getOperand(i))) {
                         if (ci->getBitWidth() == 64 && ci->getZExtValue() == legacy_bias)
-                            one->setOperand(i, base);
+                            one->setOperand(i, moved.get_base());
                     }
                 }
             }
-            Moved moved{f, base};
             for (Instruction *one : all) {
                 Instruction &at = *one;
                 if (isa<LoadInst>(at))
@@ -432,8 +464,8 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                     if (icmp->isEquality() && is_default_pointer(icmp->getOperand(0)) &&
                         !isa<ConstantPointerNull>(icmp->getOperand(0)) &&
                         !isa<ConstantPointerNull>(icmp->getOperand(1))) {
-                        operand(at, base, icmp->getOperandUse(0), least_address);
-                        operand(at, base, icmp->getOperandUse(1), least_address);
+                        operand(moved, at, icmp->getOperandUse(0), least_address);
+                        operand(moved, at, icmp->getOperandUse(1), least_address);
                     }
                 } else if (auto *call = dyn_cast<CallBase>(&at)) {
                     if (call->isInlineAsm() || isa<IntrinsicInst>(call))
@@ -443,11 +475,11 @@ struct H2HostBiasPass : PassInfoMixin<H2HostBiasPass> {
                     if (!direct || (direct->isDeclaration() && !direct->getName().starts_with("port_") &&
                                     !direct->getName().starts_with("h2_")))
                         for (unsigned i = handle ? 1 : 0; i < call->arg_size(); ++i)
-                            operand(at, base, call->getArgOperandUse(i), least_address);
+                            operand(moved, at, call->getArgOperandUse(i), least_address);
                     if (!direct) {
                         call->removeRetAttr(Attribute::ZExt);
                         call->removeRetAttr(Attribute::SExt);
-                        rewrite_indirect_call(m, *call, base);
+                        rewrite_indirect_call(m, *call, moved.get_base());
                     }
                 }
             }

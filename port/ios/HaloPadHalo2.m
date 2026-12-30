@@ -707,6 +707,12 @@ static void h2_import_progress_update(double fraction, void *context)
 		if (press.key.keyCode == UIKeyboardHIDUsageKeyboardF12)
 		{
 			h2_pointer_free = !h2_pointer_free;
+			if (h2_pointer_free && h2_ios_mouse_button)
+			{
+				h2_ios_mouse_button(1, 0);
+				h2_ios_mouse_button(2, 0);
+				h2_ios_mouse_button(3, 0);
+			}
 			[self setNeedsUpdateOfPrefersPointerLocked];
 			return;
 		}
@@ -721,6 +727,13 @@ static void h2_import_progress_update(double fraction, void *context)
 		if (press.key && h2_ios_key_event)
 			h2_ios_key_event((uint32_t)press.key.keyCode, 0);
 	[super pressesEnded:presses withEvent:event];
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+	for (UIPress *press in presses)
+		if (press.key && h2_ios_key_event)
+			h2_ios_key_event((uint32_t)press.key.keyCode, 0);
+	[super pressesCancelled:presses withEvent:event];
 }
 #endif
 @end

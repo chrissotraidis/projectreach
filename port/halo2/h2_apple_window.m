@@ -203,11 +203,15 @@ int h2_ios_frames_presented(void)
 	return atomic_load(&g_frames_presented);
 }
 
+enum h2_ev_kind { EV_KEY = 1, EV_BTN, EV_MOTION, EV_WHEEL, EV_FOCUS };
+static void push_ev(int kind, int a, int b);
+
 void h2_ios_set_backgrounded(int backgrounded)
 {
 	int bg = backgrounded ? 1 : 0;
 	atomic_store(&g_backgrounded, bg);
 	port_gamepad_away(bg ? 0xfu : 0u);
+	push_ev(EV_FOCUS, bg ? 0 : 1, 0);
 	if (h2_audio_set_paused)
 		h2_audio_set_paused(bg);
 	if (!bg)
@@ -230,7 +234,6 @@ void h2_ios_set_fill_screen(int fill)
 
 /* ---- Input queue (UIKit/GameController/HPOverlay -> Halo 2 game thread) ---- */
 
-enum h2_ev_kind { EV_KEY = 1, EV_BTN, EV_MOTION, EV_WHEEL };
 struct h2_ev { int kind; int a, b; };
 #define EV_CAP 512
 static struct h2_ev g_evs[EV_CAP];
@@ -238,7 +241,7 @@ static unsigned g_ev_head, g_ev_tail;
 static pthread_mutex_t g_input_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct h2_touch_state g_touch;
 static int g_touch_active;
-static int g_gamepad_claimed;
+static int g_gamepad_claimed[4];
 
 static void push_ev(int kind, int a, int b)
 {
@@ -314,94 +317,114 @@ static unsigned char clamp_trigger(float v)
 	return (unsigned char)lroundf(v * 255.0f);
 }
 
-static void publish_apple_pad_port0(void)
+static void fill_from_gc(GCExtendedGamepad *gp, unsigned short *buttons, unsigned char analog[8],
+	float *lx, float *ly, float *rx, float *ry)
 {
-	unsigned short buttons = 0;
-	unsigned char analog[8] = { 0 };
-	float lx = 0, ly = 0, rx = 0, ry = 0;
+	if (gp.dpad.up.pressed) *buttons |= (1u << 0);
+	if (gp.dpad.down.pressed) *buttons |= (1u << 1);
+	if (gp.dpad.left.pressed) *buttons |= (1u << 2);
+	if (gp.dpad.right.pressed) *buttons |= (1u << 3);
+	if (gp.buttonMenu.pressed) *buttons |= (1u << 4);
+	if (gp.buttonOptions.pressed) *buttons |= (1u << 5);
+	if (gp.leftThumbstickButton.pressed) *buttons |= (1u << 6);
+	if (gp.rightThumbstickButton.pressed) *buttons |= (1u << 7);
+	if (gp.buttonA.pressed) analog[0] = 255;
+	if (gp.buttonB.pressed) analog[1] = 255;
+	if (gp.buttonX.pressed) analog[2] = 255;
+	if (gp.buttonY.pressed) analog[3] = 255;
+	if (gp.rightShoulder.pressed) analog[4] = 255;
+	if (gp.leftShoulder.pressed) analog[5] = 255;
+	analog[6] = clamp_trigger(gp.leftTrigger.value);
+	analog[7] = clamp_trigger(gp.rightTrigger.value);
+	*lx = gp.leftThumbstick.xAxis.value;
+	*ly = gp.leftThumbstick.yAxis.value;
+	*rx = gp.rightThumbstick.xAxis.value;
+	*ry = gp.rightThumbstick.yAxis.value;
+}
 
-	/* Merge first hardware GCController with HPOverlay touch controls on port 0. */
-	GCController *hw = nil;
+static void publish_apple_pads(void)
+{
+	/* Collect up to 4 connected GCExtendedGamepad controllers (supports 2-4p split-screen). */
+	GCController *hw[4] = { nil, nil, nil, nil };
+	unsigned hw_count = 0;
 	for (GCController *c in GCController.controllers)
-		if (c.extendedGamepad) { hw = c; break; }
+		if (c.extendedGamepad && hw_count < 4)
+			hw[hw_count++] = c;
 
 	pthread_mutex_lock(&g_input_lock);
 	struct h2_touch_state t = g_touch;
 	int use_touch = g_touch_active;
 	pthread_mutex_unlock(&g_input_lock);
 
-	if (port_gamepad_script_port() == 0)
-		return;
-#if TARGET_OS_MACCATALYST
-	/* On Mac Catalyst, keep port 0 free for keyboard & mouse unless a controller or touch is active. */
-	if (!hw && !use_touch)
-		return;
-#endif
-	if (!g_gamepad_claimed)
-	{
-		port_gamepad_connect(0);
-		g_gamepad_claimed = 1;
-	}
-	if (hw)
-	{
-		GCExtendedGamepad *gp = hw.extendedGamepad;
-		if (gp.dpad.up.pressed) buttons |= (1u << 0);
-		if (gp.dpad.down.pressed) buttons |= (1u << 1);
-		if (gp.dpad.left.pressed) buttons |= (1u << 2);
-		if (gp.dpad.right.pressed) buttons |= (1u << 3);
-		if (gp.buttonMenu.pressed) buttons |= (1u << 4);
-		if (gp.buttonOptions.pressed) buttons |= (1u << 5);
-		if (gp.leftThumbstickButton.pressed) buttons |= (1u << 6);
-		if (gp.rightThumbstickButton.pressed) buttons |= (1u << 7);
-		if (gp.buttonA.pressed) analog[0] = 255;
-		if (gp.buttonB.pressed) analog[1] = 255;
-		if (gp.buttonX.pressed) analog[2] = 255;
-		if (gp.buttonY.pressed) analog[3] = 255;
-		if (gp.rightShoulder.pressed) analog[4] = 255;
-		if (gp.leftShoulder.pressed) analog[5] = 255;
-		analog[6] = clamp_trigger(gp.leftTrigger.value);
-		analog[7] = clamp_trigger(gp.rightTrigger.value);
-		lx = gp.leftThumbstick.xAxis.value;
-		ly = gp.leftThumbstick.yAxis.value;
-		rx = gp.rightThumbstick.xAxis.value;
-		ry = gp.rightThumbstick.yAxis.value;
-	}
+	int script_port = port_gamepad_script_port();
 
-	if (use_touch)
+	for (int port = 0; port < 4; port++)
 	{
-		if (t.buttons & H2_BTN_DPAD_UP) buttons |= (1u << 0);
-		if (t.buttons & H2_BTN_DPAD_DOWN) buttons |= (1u << 1);
-		if (t.buttons & H2_BTN_DPAD_LEFT) buttons |= (1u << 2);
-		if (t.buttons & H2_BTN_DPAD_RIGHT) buttons |= (1u << 3);
-		if (t.buttons & H2_BTN_START) buttons |= (1u << 4);
-		if (t.buttons & H2_BTN_BACK) buttons |= (1u << 5);
-		if (t.buttons & H2_BTN_LTHUMB) buttons |= (1u << 6);
-		if (t.buttons & H2_BTN_RTHUMB) buttons |= (1u << 7);
-		if (t.buttons & H2_BTN_A) analog[0] = 255;
-		if (t.buttons & H2_BTN_B) analog[1] = 255;
-		if (t.buttons & H2_BTN_X) analog[2] = 255;
-		if (t.buttons & H2_BTN_Y) analog[3] = 255;
-		if (t.buttons & H2_BTN_BLACK) analog[4] = 255;
-		if (t.buttons & H2_BTN_WHITE) analog[5] = 255;
-		unsigned char lt = clamp_trigger(t.lt), rt = clamp_trigger(t.rt);
-		if (lt > analog[6]) analog[6] = lt;
-		if (rt > analog[7]) analog[7] = rt;
-		if (fabsf(t.lx) > fabsf(lx)) lx = t.lx;
-		if (fabsf(t.ly) > fabsf(ly)) ly = t.ly;
-		if (fabsf(t.rx) > fabsf(rx)) rx = t.rx;
-		if (fabsf(t.ry) > fabsf(ry)) ry = t.ry;
+		if (port == script_port)
+			continue;
+		GCController *pad = hw[port];
+		int active = (pad != nil) || (port == 0 && use_touch);
+#if !TARGET_OS_MACCATALYST
+		/* On iOS/iPadOS, always keep port 0 connected so touch overlay works immediately. */
+		if (port == 0)
+			active = 1;
+#endif
+		if (!active)
+		{
+			if (g_gamepad_claimed[port])
+			{
+				port_gamepad_disconnect((unsigned)port);
+				g_gamepad_claimed[port] = 0;
+			}
+			continue;
+		}
+		if (!g_gamepad_claimed[port])
+		{
+			port_gamepad_connect((unsigned)port);
+			g_gamepad_claimed[port] = 1;
+		}
+		unsigned short buttons = 0;
+		unsigned char analog[8] = { 0 };
+		float lx = 0, ly = 0, rx = 0, ry = 0;
+		if (pad)
+			fill_from_gc(pad.extendedGamepad, &buttons, analog, &lx, &ly, &rx, &ry);
+		if (port == 0 && use_touch)
+		{
+			if (t.buttons & H2_BTN_DPAD_UP) buttons |= (1u << 0);
+			if (t.buttons & H2_BTN_DPAD_DOWN) buttons |= (1u << 1);
+			if (t.buttons & H2_BTN_DPAD_LEFT) buttons |= (1u << 2);
+			if (t.buttons & H2_BTN_DPAD_RIGHT) buttons |= (1u << 3);
+			if (t.buttons & H2_BTN_START) buttons |= (1u << 4);
+			if (t.buttons & H2_BTN_BACK) buttons |= (1u << 5);
+			if (t.buttons & H2_BTN_LTHUMB) buttons |= (1u << 6);
+			if (t.buttons & H2_BTN_RTHUMB) buttons |= (1u << 7);
+			if (t.buttons & H2_BTN_A) analog[0] = 255;
+			if (t.buttons & H2_BTN_B) analog[1] = 255;
+			if (t.buttons & H2_BTN_X) analog[2] = 255;
+			if (t.buttons & H2_BTN_Y) analog[3] = 255;
+			if (t.buttons & H2_BTN_BLACK) analog[4] = 255;
+			if (t.buttons & H2_BTN_WHITE) analog[5] = 255;
+			unsigned char lt = clamp_trigger(t.lt), rt = clamp_trigger(t.rt);
+			if (lt > analog[6]) analog[6] = lt;
+			if (rt > analog[7]) analog[7] = rt;
+			if (fabsf(t.lx) > fabsf(lx)) lx = t.lx;
+			if (fabsf(t.ly) > fabsf(ly)) ly = t.ly;
+			if (fabsf(t.rx) > fabsf(rx)) rx = t.rx;
+			if (fabsf(t.ry) > fabsf(ry)) ry = t.ry;
+		}
+		port_gamepad_set_state((unsigned)port, buttons, analog,
+			clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry));
 	}
-	port_gamepad_set_state(0, buttons, analog, clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry));
 }
 
 void port_evdev_start(void)
 {
-	publish_apple_pad_port0();
+	publish_apple_pads();
 }
 
 void PORT_HOST_CALL port_mac_gamepads_poll(void)
 {
-	publish_apple_pad_port0();
+	publish_apple_pads();
 }
 
 /* ---- Halo 2 port_window_backend (replaces SDL2 window_library.c) ---- */
@@ -520,7 +543,7 @@ static void apple_pump(void)
 			pthread_cond_wait(&g_bg_cond, &g_bg_lock);
 		pthread_mutex_unlock(&g_bg_lock);
 	}
-	publish_apple_pad_port0();
+	publish_apple_pads();
 	for (int n = 0; n < 256; n++)
 	{
 		struct h2_ev ev;
@@ -537,6 +560,7 @@ static void apple_pump(void)
 		else if (ev.kind == EV_BTN) port_window_on_button((unsigned)ev.a, ev.b);
 		else if (ev.kind == EV_MOTION) port_window_on_motion(ev.a, ev.b);
 		else if (ev.kind == EV_WHEEL) port_window_on_wheel(ev.a);
+		else if (ev.kind == EV_FOCUS) port_window_on_focus(ev.a);
 	}
 }
 
@@ -604,8 +628,8 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	if (!data_dir || !*data_dir || !save_dir || !*save_dir)
 		return -1;
 
-	/* Enforce zero-JIT vertex program interpreter on Apple platforms (H9). */
-	setenv("HALO2_PORT_VERTEX_CODE", "0", 1);
+	/* Zero-JIT AOT NEON vertex evaluator (port/halo2/h2_no_vertex_jit.c) runs by default;
+	   respect HALO2_PORT_VERTEX_CODE if the caller sets "0" (legacy loops) or "check". */
 	setenv("HALO2_PORT_DRIVE_D", data_dir, 1);
 	char xbe_path[1024];
 	snprintf(xbe_path, sizeof(xbe_path), "%s/default.xbe", data_dir);
