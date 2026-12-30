@@ -8,6 +8,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <GameController/GameController.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <stdatomic.h>
 #include <sys/utsname.h>
 #include "../halo2/h2_ios.h"
@@ -16,7 +19,28 @@
 
 static NSString *const HPHalo2SaveRevisionKey = @"HaloPadHalo2SaveRevision";
 static NSString *const HPHalo2WidescreenKey = @"HaloPad.halo2Widescreen";
-static NSString *const HPHalo2FillScreenKey = @"HaloPad.halo2FillScreen";
+static NSString *const HPHalo2SystemLinkPeersKey = @"HaloPad.halo2SystemLinkPeers";
+
+static NSString *h2_own_addresses(void)
+{
+	NSMutableArray *found = [NSMutableArray array];
+	struct ifaddrs *list = NULL, *entry;
+	if (getifaddrs(&list) == 0)
+	{
+		for (entry = list; entry; entry = entry->ifa_next)
+		{
+			char text[INET_ADDRSTRLEN];
+			if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET || (entry->ifa_flags & IFF_LOOPBACK) ||
+				!(entry->ifa_flags & IFF_UP) || strncmp(entry->ifa_name, "en", 2))
+				continue;
+			inet_ntop(AF_INET, &((struct sockaddr_in *)entry->ifa_addr)->sin_addr, text, sizeof(text));
+			if (strncmp(text, "169.254.", 8))
+				[found addObject:@(text)];
+		}
+		freeifaddrs(list);
+	}
+	return found.count ? [found componentsJoinedByString:@", "] : @"not on a network";
+}
 
 BOOL HPHalo2WidescreenEnabled(void)
 {
@@ -31,7 +55,7 @@ void HPHalo2SetWidescreenEnabled(BOOL enabled)
 
 static BOOL HPHalo2FillScreenEnabled(void)
 {
-	return [NSUserDefaults.standardUserDefaults boolForKey:HPHalo2FillScreenKey];
+	return HPSettings.shared.aspect == HPAspectFill;
 }
 
 #if TARGET_OS_MACCATALYST
@@ -338,21 +362,64 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	}
 }
 
+- (void)showSystemLink
+{
+	NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:HPHalo2SystemLinkPeersKey] ?: @"";
+	NSString *message = [NSString stringWithFormat:@"HaloPad devices running Halo 2 on the same Wi-Fi or local network find each other automatically in System Link. "
+		@"Allow Local Network access on both devices.\n\n"
+		@"Across routers or a VPN, add the other players' IP addresses below, separated by commas. "
+		@"They can add this device's address: %@.\n\n"
+		@"Address changes take effect the next time you open Halo 2.", h2_own_addresses()];
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"System Link" message:message
+		preferredStyle:UIAlertControllerStyleAlert];
+	[alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+		field.text = saved;
+		field.placeholder = @"Optional IP addresses";
+		field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+		field.autocorrectionType = UITextAutocorrectionTypeNo;
+	}];
+	[alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+		(void)action;
+#if TARGET_OS_MACCATALYST
+		[self setNeedsUpdateOfPrefersPointerLocked];
+#endif
+	}]];
+	[alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+		(void)action;
+		NSString *text = [alert.textFields.firstObject.text stringByReplacingOccurrencesOfString:@" " withString:@""];
+		[NSUserDefaults.standardUserDefaults setObject:text forKey:HPHalo2SystemLinkPeersKey];
+#if TARGET_OS_MACCATALYST
+		[self setNeedsUpdateOfPrefersPointerLocked];
+#endif
+	}]];
+	[self presentViewController:alert animated:YES completion:^{
+#if TARGET_OS_MACCATALYST
+		[self setNeedsUpdateOfPrefersPointerLocked];
+#endif
+	}];
+}
+
 - (void)rebuildEngineMenu
 {
 	__weak HPHalo2ViewController *weak = self;
 	BOOL fill = HPHalo2FillScreenEnabled();
+	UIAction *linkAction = [UIAction actionWithTitle:@"System Link…"
+		image:[UIImage systemImageNamed:@"network"]
+		identifier:nil handler:^(__kindof UIAction *action) {
+			(void)action;
+			[weak showSystemLink];
+		}];
 	UIAction *fillAction = [UIAction actionWithTitle:@"Fill Screen"
 		image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"]
 		identifier:nil handler:^(__kindof UIAction *action) {
 			(void)action;
-			BOOL next = !HPHalo2FillScreenEnabled();
-			[NSUserDefaults.standardUserDefaults setBool:next forKey:HPHalo2FillScreenKey];
-			if (h2_ios_set_fill_screen) h2_ios_set_fill_screen(next ? 1 : 0);
+			HPSettings.shared.aspect = HPHalo2FillScreenEnabled() ? HPAspectOriginal : HPAspectFill;
+			if (h2_ios_set_fill_screen)
+				h2_ios_set_fill_screen(HPHalo2FillScreenEnabled() ? 1 : 0);
 			[weak rebuildEngineMenu];
 		}];
 	fillAction.state = fill ? UIMenuElementStateOn : UIMenuElementStateOff;
-	pad.engineMenuItems = @[ fillAction ];
+	pad.engineMenuItems = @[ linkAction, fillAction ];
 }
 
 - (void)loadView
@@ -463,6 +530,9 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 		h2_ios_set_widescreen(widescreen ? 1 : 0);
 	if (h2_ios_set_fill_screen)
 		h2_ios_set_fill_screen(fill ? 1 : 0);
+	NSString *peers = [NSUserDefaults.standardUserDefaults stringForKey:HPHalo2SystemLinkPeersKey];
+	if (peers.length)
+		setenv("PORT_ONLINE_BROADCAST", peers.UTF8String, 0);
 	NSDictionary *build = HPHalo2BuildInfo();
 	HP_LOG("Halo2: starting halo2-decompiled %s (%s), data %s, saves %s",
 		HPHalo2ReleaseLabel(build).UTF8String,
@@ -496,7 +566,12 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	pad.controllerGuideFootnote = @"Default Halo 2 original Xbox controls.";
 }
 
-- (void)overlayDisplayChanged:(HPOverlay *)overlay { (void)overlay; }
+- (void)overlayDisplayChanged:(HPOverlay *)overlay
+{
+	(void)overlay;
+	if (h2_ios_set_fill_screen)
+		h2_ios_set_fill_screen(HPHalo2FillScreenEnabled() ? 1 : 0);
+}
 - (void)overlayRequestsKeyboard:(HPOverlay *)overlay { (void)overlay; }
 
 - (NSURL *)overlayDiagnosticLog:(HPOverlay *)overlay
@@ -517,7 +592,7 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	for (GCController *controller in GCController.controllers)
 		[pads addObject:controller.vendorName ?: @"controller"];
 	return [NSString stringWithFormat:@"HaloPad %@ (build %@), Halo 2 edition\nEngine: halo2-decompiled %@, renderer %@\n"
-		@"Device: %s, %@ %@, %.0fx%.0f points\nFrames presented: %d\nControllers: %@\nTouch controls: %@",
+		@"Device: %s, %@ %@, %.0fx%.0f points\nFrames presented: %d\nControllers: %@\nTouch controls: %@\nSystem link addresses: %@",
 		[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
 		[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?",
 		HPHalo2ReleaseLabel(build), build[@"renderer"] ?: @"Vulkan (MoltenVK)",
@@ -525,7 +600,8 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 		screen.width, screen.height,
 		h2_ios_frames_presented ? h2_ios_frames_presented() : 0,
 		pads.count ? [pads componentsJoinedByString:@", "] : @"none",
-		HPSettings.shared.hideTouchControls ? @"hidden" : @"shown"];
+		HPSettings.shared.hideTouchControls ? @"hidden" : @"shown",
+		[[NSUserDefaults.standardUserDefaults stringForKey:HPHalo2SystemLinkPeersKey] length] ? @"set" : @"none"];
 }
 
 - (NSString *)overlayAbout:(HPOverlay *)overlay
@@ -699,9 +775,14 @@ static void h2_import_progress_update(double fraction, void *context)
 
 #if TARGET_OS_MACCATALYST
 - (BOOL)canBecomeFirstResponder { return YES; }
-- (BOOL)prefersPointerLocked { return started && !h2_pointer_free; }
+- (BOOL)prefersPointerLocked { return started && !h2_pointer_free && !self.presentedViewController; }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
 {
+	if (self.presentedViewController || !started)
+	{
+		[super pressesBegan:presses withEvent:event];
+		return;
+	}
 	for (UIPress *press in presses)
 	{
 		if (press.key.keyCode == UIKeyboardHIDUsageKeyboardF12)

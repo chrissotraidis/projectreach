@@ -100,3 +100,21 @@ Every shipping Campaign mission (15/15), Multiplayer map (12/12, including unloc
 | **4-Player Split-Screen** — Lockout (4 simultaneous viewports) | **30.00** | **11.23 ms** | **3.28 ms** | **16,176** |
 | **4-Player Split-Screen** — Coagulation (4 simultaneous viewports) | **30.00** | **12.27 ms** | **4.01 ms** | **26,733** |
 | **System Link LAN** — Hosted match (sandboxed Catalyst) | **29.99** | **5.67 ms** | — | — |
+
+## Round 3 (Loop 2 / N5): Cached-Plan, Register-Resident Zero-Spill NEON Vertex Evaluator
+
+Real 8s 1ms macOS `sample` profiling on 4-Player Split-Screen Coagulation with full split-screen detail (`HALO2_PORT_SPLIT_SCREEN_DETAIL=1`) identified three avoidable bottlenecks inside `port/halo2/h2_no_vertex_jit.c`:
+1. `port_row_code_find()` rebuilt `port_program_plan_rows()` on every shader switch (`45` samples).
+2. Static constants (`s->constant == 1`) were splatted into `rows[PORT_ROW_CONSTANT]` (256 B/step) and immediately reloaded.
+3. Elementwise ops wrote to a 512 B stack `vector[4]` array and copied back via `_platform_memmove` (`100` samples).
+
+Replaced with a 2-way 128-slot pure-data plan cache (`h2_plan_cache`, verified by full shader-word `memcmp`), register-resident inline constants (`vmulq_laneq_f32` for `DOT4`/`DOT3`/`DPH` + register splats), and per-group alias-safe direct stores (`zero` JIT, `zero` `PROT_EXEC`, `-ffp-contract=off`):
+
+| Workload (`HALO2_PORT_SPLIT_SCREEN_DETAIL=1`, n=240) | Before (D2 NEON) | After (N5 Cached-Plan NEON) | Improvement |
+| --- | --- | --- | --- |
+| **4P Split-Screen Coagulation — Vertex time** (`21.7k→22.7k tris`) | `6.36 ms` | **`5.16 ms`** | **`-18.9%`** (~54% faster than upstream loops) |
+| **4P Split-Screen Coagulation — Total CPU frame time** | `12.89 ms` | **`11.08 ms`** | **`-14.0%`** (locked **30.01 FPS**, 67% headroom) |
+| **Single-player 3D Ivory Tower (100% KBM + `MOUSE_AIM=1`)** | — | **`3.91 ms` CPU / `1.13 ms` vtx** | Locked **30.01 FPS** |
+
+- **Bit-exact verification (`HALO2_PORT_VERTEX_CODE=check`):** `3,500,000` vertex blocks on 4P Coagulation + `8,500,000` vertex blocks on Campaign (`12,000,000` blocks ≈ **192,000,000 vertices**) — **`0` mismatches**.
+- **Post-optimization `sample`:** `port_program_plan_rows` and `_platform_memmove` completely eliminated from active hotspots.

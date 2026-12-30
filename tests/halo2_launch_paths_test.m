@@ -56,8 +56,12 @@ static NSArray *fixture_search_paths(NSSearchPathDirectory directory, NSSearchPa
 @implementation HPOverlay
 + (instancetype)alloc { abort(); }
 @end
+static HPSettings *fixture_settings;
 @implementation HPSettings
-+ (instancetype)shared { abort(); }
++ (instancetype)shared {
+	if (!fixture_settings) fixture_settings = [self new];
+	return fixture_settings;
+}
 @end
 #pragma clang diagnostic pop
 
@@ -187,6 +191,22 @@ int main(int argc, char **argv)
 			![NSFileManager.defaultManager fileExistsAtPath:[latestPath stringByAppendingPathComponent:@"n"]]);
 		check("Save backup skips transient shapes.bin",
 			![NSFileManager.defaultManager fileExistsAtPath:[latestPath stringByAppendingPathComponent:@"shapes.bin"]]);
+
+		/* Verify System Link peers key, Diagnostics output, and live Fill Screen aspect helper */
+		HPSettings.shared.aspect = HPAspectOriginal;
+		check("Fill screen is off when aspect is Original", !HPHalo2FillScreenEnabled());
+		HPSettings.shared.aspect = HPAspectFill;
+		check("Fill screen is on when aspect is Fill", HPHalo2FillScreenEnabled());
+		HPSettings.shared.aspect = HPAspectOriginal;
+
+		[fixture_defaults setObject:@"192.168.1.50" forKey:HPHalo2SystemLinkPeersKey];
+		NSString *diag = [(HPHalo2ViewController *)withBack overlayDiagnostics:nil];
+		check("Diagnostics reports System link addresses set",
+			[diag containsString:@"System link addresses: set"]);
+		[fixture_defaults removeObjectForKey:HPHalo2SystemLinkPeersKey];
+		NSString *diagNone = [(HPHalo2ViewController *)withBack overlayDiagnostics:nil];
+		check("Diagnostics reports System link addresses none",
+			[diagNone containsString:@"System link addresses: none"]);
 
 		printf("%d checks, %d failures\n", checks, failures);
 	}

@@ -129,6 +129,29 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         self.assertIn('setenv("HALO2_PORT_ROOT", save_dir, 0)', win_m)
         build_py = (ROOT / 'scripts/build-ios-app.py').read_text()
         self.assertIn("'@rpath/libMoltenVK.dylib'", build_py)
+        self.assertNotIn('is_relative_to(', build_py)  # Python 3.8 compatibility
+
+    def test_loop2_rumble_syslink_aspect_pointer_and_cached_neon_safeguards(self):
+        win_m = (PORT_H2 / 'h2_apple_window.m').read_text()
+        self.assertIn('CoreHaptics', win_m)
+        self.assertIn('h2_pad_send_rumble', win_m)
+        self.assertIn('port_gamepad_backend_calls', win_m)
+        self.assertIn('HALO2_PORT_SPLIT_SCREEN_DETAIL', win_m)
+        self.assertIn('HALO2_PORT_WINDOW_MOUSE_AIM', win_m)
+
+        h2_m = (ROOT / 'port/ios/HaloPadHalo2.m').read_text()
+        self.assertIn('System Link…', h2_m)
+        self.assertIn('PORT_ONLINE_BROADCAST', h2_m)
+        self.assertIn('HPHalo2FillScreenEnabled', h2_m)
+        self.assertIn('!self.presentedViewController', h2_m)
+
+        vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
+        self.assertIn('H2_PLAN_CACHE_SLOTS', vjit_c)
+        self.assertIn('H2_OP_DOT4_CONST_B', vjit_c)
+        self.assertIn('vmulq_laneq_f32', vjit_c)
+
+        build_py = (ROOT / 'scripts/build-ios-app.py').read_text()
+        self.assertIn('CoreHaptics', build_py)
 
 
 if __name__ == '__main__':

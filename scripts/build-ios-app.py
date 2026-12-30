@@ -70,7 +70,10 @@ XBOX_OUT = ROOT / 'ref' / 'xbox-build' / 'out'
 
 def shown(path):
     """A path for messages: relative inside this checkout, absolute for outputs elsewhere."""
-    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+    try:
+        return path.relative_to(ROOT)
+    except ValueError:
+        return path
 
 
 def xbox_release_tag(revision):
@@ -166,7 +169,7 @@ def xbox_parts(target):
     if halo2_lib.is_file():
         rpath = '@executable_path/../Frameworks' if 'macabi' in target else '@executable_path/Frameworks'
         halo2_shell += ['-Wl,-force_load', halo2_lib, '-Wl,-rpath,' + rpath, '-framework', 'Metal', '-framework', 'QuartzCore',
-                        '-framework', 'AudioToolbox', '-framework', 'CoreFoundation',
+                        '-framework', 'AudioToolbox', '-framework', 'CoreFoundation', '-weak_framework', 'CoreHaptics',
                         '-Wl,-U,_port_host_fopen', '-Wl,-U,_port_startup_values_missing',
                         '-Wl,-U,_sound_game_update_waiting']
     return [ROOT / 'port' / 'ios' / 'HaloPadXbox.m', *halo2_shell, lib, '-I', str(ROOT / 'port' / 'xbox'),

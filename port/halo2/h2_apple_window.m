@@ -15,6 +15,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
 #import <GameController/GameController.h>
+#import <CoreHaptics/CoreHaptics.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -22,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "h2_ios.h"
@@ -205,6 +207,7 @@ int h2_ios_frames_presented(void)
 
 enum h2_ev_kind { EV_KEY = 1, EV_BTN, EV_MOTION, EV_WHEEL, EV_FOCUS };
 static void push_ev(int kind, int a, int b);
+static void h2_update_rumble_all(void);
 
 void h2_ios_set_backgrounded(int backgrounded)
 {
@@ -212,6 +215,8 @@ void h2_ios_set_backgrounded(int backgrounded)
 	atomic_store(&g_backgrounded, bg);
 	port_gamepad_away(bg ? 0xfu : 0u);
 	push_ev(EV_FOCUS, bg ? 0 : 1, 0);
+	if (bg)
+		h2_update_rumble_all();
 	if (h2_audio_set_paused)
 		h2_audio_set_paused(bg);
 	if (!bg)
@@ -342,6 +347,141 @@ static void fill_from_gc(GCExtendedGamepad *gp, unsigned short *buttons, unsigne
 	*ry = gp.rightThumbstick.yAxis.value;
 }
 
+/* ---- CoreHaptics dual-motor controller rumble (ports 0-3) ---- */
+
+struct h2_rumble_slot {
+	__strong GCController *controller;
+	__strong CHHapticEngine *left_engine;
+	__strong CHHapticEngine *right_engine;
+	__strong id<CHHapticAdvancedPatternPlayer> left_player;
+	__strong id<CHHapticAdvancedPatternPlayer> right_player;
+	int left_playing, right_playing;
+	unsigned short last_left, last_right;
+	uint64_t last_ms;
+};
+static struct h2_rumble_slot g_rumble[4];
+static pthread_mutex_t g_rumble_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t h2_monotonic_ms(void)
+{
+	return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000ull;
+}
+
+static void h2_rumble_stop_slot_locked(int port)
+{
+	struct h2_rumble_slot *s = &g_rumble[port];
+	if (s->left_player && s->left_playing)
+		[s->left_player stopAtTime:CHHapticTimeImmediate error:nil];
+	if (s->right_player && s->right_playing)
+		[s->right_player stopAtTime:CHHapticTimeImmediate error:nil];
+	s->left_playing = s->right_playing = 0;
+	s->last_left = s->last_right = 0;
+}
+
+static void h2_rumble_release_slot_locked(int port)
+{
+	h2_rumble_stop_slot_locked(port);
+	struct h2_rumble_slot *s = &g_rumble[port];
+	if (s->left_engine) [s->left_engine stopWithCompletionHandler:nil];
+	if (s->right_engine && s->right_engine != s->left_engine) [s->right_engine stopWithCompletionHandler:nil];
+	s->left_player = nil;
+	s->right_player = nil;
+	s->left_engine = nil;
+	s->right_engine = nil;
+	s->controller = nil;
+}
+
+static void h2_rumble_drive_motor(GCController *c, GCHapticsLocality locality,
+	CHHapticEngine *__strong *eng, id<CHHapticAdvancedPatternPlayer> __strong *ply,
+	int *playing, float intensity, float sharpness)
+{
+	if (!c || !c.haptics || ![CHHapticEngine class])
+		return;
+	if (intensity <= 0.01f)
+	{
+		if (*ply && *playing)
+		{
+			[*ply stopAtTime:CHHapticTimeImmediate error:nil];
+			*playing = 0;
+		}
+		return;
+	}
+	if (!*eng)
+	{
+		CHHapticEngine *e = [c.haptics createEngineWithLocality:locality];
+		if (!e)
+			e = [c.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+		if (!e)
+			return;
+		NSError *err = nil;
+		[e startAndReturnError:&err];
+		if (err)
+			return;
+		CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
+		CHHapticEventParameter *pShp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
+		CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+			parameters:@[pInt, pShp] relativeTime:0 duration:1.0];
+		CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
+		if (!pat || err)
+			return;
+		id<CHHapticAdvancedPatternPlayer> player = [e createAdvancedPlayerWithPattern:pat error:&err];
+		if (!player || err)
+			return;
+		player.loopEnabled = YES;
+		*eng = e;
+		*ply = player;
+	}
+	CHHapticDynamicParameter *dyn = [[CHHapticDynamicParameter alloc]
+		initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+		value:fminf(1.0f, intensity) relativeTime:0];
+	[*ply sendParameters:@[dyn] atTime:CHHapticTimeImmediate error:nil];
+	if (!*playing)
+	{
+		NSError *err = nil;
+		[*eng startAndReturnError:nil];
+		[*ply startAtTime:CHHapticTimeImmediate error:&err];
+		if (!err)
+			*playing = 1;
+	}
+}
+
+static void h2_update_rumble_all(void)
+{
+	if (![CHHapticEngine class])
+		return;
+	@autoreleasepool {
+		uint64_t now = h2_monotonic_ms();
+		int bg = atomic_load(&g_backgrounded);
+		pthread_mutex_lock(&g_rumble_lock);
+		for (int port = 0; port < 4; port++)
+		{
+			struct h2_rumble_slot *s = &g_rumble[port];
+			if (!s->controller || !s->controller.haptics)
+				continue;
+			unsigned short left = 0, right = 0;
+			if (!bg)
+				port_gamepad_rumble(port, &left, &right);
+			if (left == s->last_left && right == s->last_right)
+				continue;
+			if ((left || right) && (s->last_left || s->last_right) && (now - s->last_ms) < 40)
+				continue;
+			s->last_left = left;
+			s->last_right = right;
+			s->last_ms = now;
+			h2_rumble_drive_motor(s->controller, GCHapticsLocalityLeftHandle,
+				&s->left_engine, &s->left_player, &s->left_playing, (float)left / 65535.0f, 0.25f);
+			h2_rumble_drive_motor(s->controller, GCHapticsLocalityRightHandle,
+				&s->right_engine, &s->right_player, &s->right_playing, (float)right / 65535.0f, 0.85f);
+		}
+		pthread_mutex_unlock(&g_rumble_lock);
+	}
+}
+
+static void PORT_HOST_CALL h2_pad_send_rumble(void)
+{
+	h2_update_rumble_all();
+}
+
 static void publish_apple_pads(void)
 {
 	/* Collect up to 4 connected GCExtendedGamepad controllers (supports 2-4p split-screen). */
@@ -363,6 +503,13 @@ static void publish_apple_pads(void)
 		if (port == script_port)
 			continue;
 		GCController *pad = hw[port];
+		pthread_mutex_lock(&g_rumble_lock);
+		if (g_rumble[port].controller != pad)
+		{
+			h2_rumble_release_slot_locked(port);
+			g_rumble[port].controller = pad;
+		}
+		pthread_mutex_unlock(&g_rumble_lock);
 		int active = (pad != nil) || (port == 0 && use_touch);
 #if !TARGET_OS_MACCATALYST
 		/* On iOS/iPadOS, always keep port 0 connected so touch overlay works immediately. */
@@ -415,10 +562,12 @@ static void publish_apple_pads(void)
 		port_gamepad_set_state((unsigned)port, buttons, analog,
 			clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry));
 	}
+	h2_update_rumble_all();
 }
 
 void port_evdev_start(void)
 {
+	port_gamepad_backend_calls(NULL, h2_pad_send_rumble);
 	publish_apple_pads();
 }
 
@@ -637,6 +786,8 @@ int h2_ios_start(const char *data_dir, const char *save_dir)
 	setenv("HALO2_PORT_ROOT", save_dir, 0);
 	setenv("HALO2_PORT_GRAPHICS", "vulkan", 0);
 	setenv("HALO2_PORT_WIDESCREEN", atomic_load(&g_widescreen) ? "1" : "0", 0);
+	setenv("HALO2_PORT_SPLIT_SCREEN_DETAIL", "1", 0);
+	setenv("HALO2_PORT_WINDOW_MOUSE_AIM", "1", 0);
 	setenv("HALO2_PORT_SOUND_OUTPUT", "auto", 0);
 	setenv("HALO2_PORT_WINDOW_PLAYER", "first", 0);
 	setenv("HALO2_PORT_WINDOW", "1", 0);
