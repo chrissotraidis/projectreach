@@ -1,5 +1,27 @@
 # HaloPad status
 
+## Halo 2 (2004 original Xbox) preview support
+
+Merged to `main` (personal builds; physical iPhone/iPad testing pending). Adds **Halo 2** as a
+third edition on HaloPad's launch picker beside **Halo: Combat Evolved (Xbox)** and **Halo Custom
+Edition (PC)**, powered by pinned `kirklandsig/halo2-decompiled` (`d46f161d`, GPL-3.0-or-later,
+zero-JIT ahead-of-time ARM64 translation + direct-threaded NEON vertex evaluator), **MoltenVK 1.4.2**
+(Apache-2.0) on Metal, and minimal **LGPL-2.1-or-later FFmpeg 7.1.1** (`bink`, `binkaudio_dct`,
+`binkaudio_rdft`, `wmav2`).
+
+- **Verified:** All 15/15 Campaign missions (`00a_introduction` → `08b_deltacontrol`), all 12/12
+  Multiplayer maps (`Lockout` → `Foundation`), 2-player co-op & 4-player split-screen (`SPLIT_SCREEN_DETAIL=1`,
+  locked 30 FPS), live 2-instance System Link LAN match, keyboard/mouse (`MOUSE_AIM=1`), 4-controller
+  `CoreHaptics` rumble, Bink intro film + WMA music + live 48 kHz stereo audio (`0` underruns),
+  retail 4.3 GB disc import & rejection tests, isolated saves + automatic pin-change backups, and
+  live iPad Pro 13-inch (M5) & iPhone 17 Pro Simulators (`0.3–1.7%` background CPU, sub-pixel touch
+  aiming, 16:9 Widescreen + `Fill Screen`). Zero JIT, zero `PROT_EXEC`, zero `posix_spawn` symbols
+  in `libhalopad-halo2.a`, zero `/opt/homebrew` runtime dependencies.
+- **Not yet tested:** Physical iPhone/iPad install and extended handheld play.
+- **Details:** [Halo 2 status](HALO2-STATUS.md) · [Halo 2 journal](HALO2-JOURNAL.md) ·
+  [Halo 2 iOS execution](HALO2-IOS-EXECUTION.md) · [Halo 2 renderer](HALO2-RENDERER.md) ·
+  [Halo 2 perf](HALO2-PERF.md) · [Halo 2 licensing](HALO2-LICENSING.md).
+
 ## To do: week of 7 December 2026
 
 1. **Background test before the next release ([#62](https://github.com/chrissotraidis/projectreach/pull/62), merged 5 December).** On an iPhone with the Xbox edition, send HaloPad to the background mid-match and bring it back. This needs a Halo Xbox disc image.

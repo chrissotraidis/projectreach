@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "projectreach",
   "name": "HaloPad",
-  "game": "Halo: Combat Evolved (Xbox) / Custom Edition 1.10 (PC)",
+  "game": "Halo: Combat Evolved (Xbox) / Halo 2 (Xbox) / Custom Edition 1.10 (PC)",
   "kind": "disc-translation",
   "status": "experimental",
   "inputs": [
@@ -10,7 +10,7 @@
       "type": "xbox-disc",
       "formats": ["iso", "xiso"],
       "when": "build",
-      "description": "Xbox edition only: select your Halo Xbox ISO or XISO. No PC installer, product key or Wine is needed. After installing HaloPad, choose Xbox and import the same disc image."
+      "description": "Xbox editions (Halo: CE & Halo 2): select your original Xbox Halo: CE or Halo 2 (2004 retail) ISO or XISO. No PC installer, product key or Wine is needed. After installing HaloPad, choose Halo: Combat Evolved or Halo 2 and import your disc image."
     },
     {
       "type": "pc-game-installer",
@@ -46,6 +46,8 @@
       {"name": "lld-link", "version_args": ["--version"], "player": true, "input_formats": ["exe"], "note": "brew install lld (your product ID)"}
       ,
       {"name": "ld.lld", "version_args": ["--version"], "player": true, "note": "brew install lld (the Xbox edition)"},
+      {"name": "/opt/homebrew/opt/llvm@22/bin/clang", "version_args": ["--version"], "player": true, "note": "brew install llvm@22 (Halo 2 edition)"},
+      {"name": "/opt/homebrew/opt/lld@22/bin/ld.lld", "version_args": ["--version"], "player": true, "note": "brew install lld@22 (Halo 2 edition)"},
       {"name": "cmake", "version_args": ["--version"], "player": true, "note": "brew install cmake (the Xbox edition)"},
       {"name": "ninja", "version_args": ["--version"], "player": true, "note": "brew install ninja (the Xbox edition)"}
     ]

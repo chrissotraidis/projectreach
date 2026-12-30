@@ -1,0 +1,25 @@
+diff --git a/port/macos/host/stubs.c b/port/macos/host/stubs.c
+index 6652f691..2995c7f4 100644
+--- a/port/macos/host/stubs.c
++++ b/port/macos/host/stubs.c
+@@ -19,6 +19,7 @@ void port_player_keep(void) {}
+ const char *port_settings_place(void) { return 0; }
+ /* whether the log is the port's own file, which log_limit.c may then cut: here it is the shell's, and stays whole */
+ int port_log_own(void) { return 0; }
++void port_player_log_back(void) {}
+ 
+ /* Report why the window failed to open. If HALO2_PORT_WINDOW_NEEDED=1, as in the application bundle,
+    flush the output and exit with status 4 so the game does not run out of sight. */
+
+diff --git a/port/macos/build_host.py b/port/macos/build_host.py
+--- a/port/macos/build_host.py
++++ b/port/macos/build_host.py
+@@ -26,7 +26,7 @@ LEFT_OUT = re.compile(r"windows|alsa\.c|pulse\.c|evdev|older_linux|arm_faults|ss
+                       r"runtime/player|"
+                       r"library/(blocks|checksum|encode|pages)|online/voice_")
+ # libm: the same rules on both sides, and no addresses
+-MATH = "acos asin atan atan2 cos exp fmod log log10 pow sin sqrt tan".split()
++MATH = "acos asin atan atan2 ceil cos exp floor fmod log log10 pow sin sqrt tan".split()
+ 
+ # llvm-nm reports local and global names in the image, but only exported code and data for the host table.
+ IMAGE_DEFINITIONS = "BbDdRrGgSsTtWwVv"

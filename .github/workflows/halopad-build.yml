@@ -127,7 +127,7 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          brew install llvm lld cmake ninja sdl3 ccache
+          brew install llvm lld llvm@22 lld@22 cmake ninja sdl3 ccache
           echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
       - name: Identify the ANGLE compiler cache

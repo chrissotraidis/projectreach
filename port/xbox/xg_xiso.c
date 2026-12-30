@@ -16,19 +16,17 @@
 #include <fcntl.h>
 #include <errno.h>
 
-#define SECTOR 2048ull
+#define SECTOR XG_XISO_SECTOR
 #define MAX_DIRECTORY (1u << 20)
 #define MAX_MAP_SIZE (512u << 20)
 #define MAX_MAP_TOTAL (3ull << 30)
 
-struct entry { char name[256]; uint32_t sector, size; int directory; };
-
-static int read_at(FILE *file, uint64_t offset, void *buffer, size_t size)
+int xg_xiso_read_at(FILE *file, uint64_t offset, void *buffer, size_t size)
 {
 	return fseeko(file, (off_t)offset, SEEK_SET) == 0 && fread(buffer, 1, size, file) == size;
 }
 
-static int in_image(uint64_t length, uint64_t offset, uint64_t size)
+int xg_xiso_in_image(uint64_t length, uint64_t offset, uint64_t size)
 {
 	return offset <= length && size <= length - offset;
 }
@@ -41,13 +39,41 @@ static int safe_name(const char *name, size_t length)
 	return 1;
 }
 
-static int list_directory(FILE *file, uint64_t image_size, uint64_t base, uint32_t sector, uint32_t size, struct entry *entries, int capacity)
+int xg_xiso_open_volume(FILE *file, uint64_t image_size, struct xg_xiso_volume *vol)
 {
-	if (size < 14 || size > MAX_DIRECTORY || !in_image(image_size, base + sector * SECTOR, size)) return -1;
+	static const uint64_t partitions[] = { 0, 0x18300000ull, 0x2080000ull, 0xfd90000ull, 0x89d80000ull };
+	char magic[20];
+	uint64_t base = 0;
+	uint32_t root_sector = 0, root_size = 0;
+	int found = 0;
+	for (int index = 0; index < 5 && !found; index++)
+		if (xg_xiso_read_at(file, partitions[index] + 0x10000, magic, 20) && !memcmp(magic, "MICROSOFT*XBOX*MEDIA", 20))
+		{
+			base = partitions[index];
+			found = 1;
+		}
+	if (!found)
+		return -1;
+	if (!xg_xiso_read_at(file, base + 0x10000 + 20, &root_sector, 4) ||
+		!xg_xiso_read_at(file, base + 0x10000 + 24, &root_size, 4))
+		return -2;
+	vol->image_size = image_size;
+	vol->base = base;
+	vol->root_sector = root_sector;
+	vol->root_size = root_size;
+	return 0;
+}
+
+int xg_xiso_list_directory(FILE *file, const struct xg_xiso_volume *vol,
+	uint32_t sector, uint32_t size, struct xg_xiso_entry *entries, int capacity)
+{
+	uint64_t image_size = vol->image_size, base = vol->base;
+	if (size < 14 || size > MAX_DIRECTORY) return -1;
+	if (!xg_xiso_in_image(image_size, base + sector * SECTOR, size)) return -2;
 	uint8_t *data = malloc(size), *seen = calloc((size + 3u) / 4u, 1);
-	int count = 0, top = 0;
+	int count = 0, top = 0, err = -1;
 	uint32_t stack[512];
-	if (!data || !seen || !read_at(file, base + sector * SECTOR, data, size))
+	if (!data || !seen || !xg_xiso_read_at(file, base + sector * SECTOR, data, size))
 	{
 		free(data); free(seen);
 		return -1;
@@ -72,7 +98,11 @@ static int list_directory(FILE *file, uint64_t image_size, uint64_t base, uint32
 			memcpy(entries[count].name, data + offset + 14, length);
 			entries[count].name[length] = 0;
 		}
-		if (!in_image(image_size, base + entries[count].sector * SECTOR, entries[count].size)) goto invalid;
+		if (!xg_xiso_in_image(image_size, base + entries[count].sector * SECTOR, entries[count].size))
+		{
+			err = -2;
+			goto invalid;
+		}
 		for (int i = 0; i < count; i++)
 			if (!strcasecmp(entries[i].name, entries[count].name)) goto invalid;
 		count++;
@@ -84,10 +114,10 @@ static int list_directory(FILE *file, uint64_t image_size, uint64_t base, uint32
 	return count;
 invalid:
 	free(data); free(seen);
-	return -1;
+	return err;
 }
 
-static const struct entry *find(const struct entry *entries, int count, const char *name)
+const struct xg_xiso_entry *xg_xiso_find(const struct xg_xiso_entry *entries, int count, const char *name)
 {
 	int index;
 	for (index = 0; index < count; index++)
@@ -99,17 +129,16 @@ static const struct entry *find(const struct entry *entries, int count, const ch
 int xg_extract_maps(const char *image_path, const char *destination, xg_extract_progress progress, void *context,
 	char *build, size_t build_size, char *error, size_t error_size)
 {
-	static const uint64_t partitions[] = { 0, 0x18300000ull, 0x2080000ull, 0xfd90000ull, 0x89d80000ull };
 	FILE *file = fopen(image_path, "rb");
-	struct entry *root = calloc(256, sizeof(*root)), *maps = calloc(256, sizeof(*maps));
-	uint64_t base = 0, total = 0, done = 0, image_size = 0;
+	struct xg_xiso_entry *root = calloc(256, sizeof(*root)), *maps = calloc(256, sizeof(*maps));
+	struct xg_xiso_volume vol = {0};
+	uint64_t total = 0, done = 0;
 	char magic[20], partial[1100];
 	char maps_build[33] = {0};
 	int destination_fd = -1, partial_fd = -1;
 	struct stat info;
-	uint32_t root_sector = 0, root_size = 0;
-	int roots, count, index, found = 0, result = -1;
-	const struct entry *maps_entry;
+	int roots, count, index, result = -1;
+	const struct xg_xiso_entry *maps_entry;
 	if (build_size) *build = 0;
 	if (error_size) *error = 0;
 	if (!file || !root || !maps)
@@ -122,29 +151,22 @@ int xg_extract_maps(const char *image_path, const char *destination, xg_extract_
 		snprintf(error, error_size, "The disc image must be a readable file.");
 		goto done;
 	}
-	image_size = (uint64_t)info.st_size;
-	for (index = 0; index < 5 && !found; index++)
-		if (read_at(file, partitions[index] + 0x10000, magic, 20) && !memcmp(magic, "MICROSOFT*XBOX*MEDIA", 20))
-		{
-			base = partitions[index];
-			found = 1;
-		}
-	if (!found || !read_at(file, base + 0x10000 + 20, &root_sector, 4) || !read_at(file, base + 0x10000 + 24, &root_size, 4))
+	if (xg_xiso_open_volume(file, (uint64_t)info.st_size, &vol) != 0)
 	{
 		snprintf(error, error_size, "This is not an Xbox disc image.");
 		goto done;
 	}
-	roots = list_directory(file, image_size, base, root_sector, root_size, root, 256);
-	maps_entry = roots > 0 ? find(root, roots, "maps") : NULL;
-	const struct entry *xbe = roots > 0 ? find(root, roots, "default.xbe") : NULL;
+	roots = xg_xiso_list_directory(file, &vol, vol.root_sector, vol.root_size, root, 256);
+	maps_entry = roots > 0 ? xg_xiso_find(root, roots, "maps") : NULL;
+	const struct xg_xiso_entry *xbe = roots > 0 ? xg_xiso_find(root, roots, "default.xbe") : NULL;
 	if (!maps_entry || !maps_entry->directory || !xbe || xbe->directory || xbe->size < 4 ||
-		!read_at(file, base + xbe->sector * SECTOR, magic, 4) || memcmp(magic, "XBEH", 4))
+		!xg_xiso_read_at(file, vol.base + xbe->sector * SECTOR, magic, 4) || memcmp(magic, "XBEH", 4))
 	{
 		snprintf(error, error_size, "This disc image has no maps folder: it is not Halo: Combat Evolved.");
 		goto done;
 	}
-	count = list_directory(file, image_size, base, maps_entry->sector, maps_entry->size, maps, 256);
-	if (count <= 0 || !find(maps, count, "ui.map"))
+	count = xg_xiso_list_directory(file, &vol, maps_entry->sector, maps_entry->size, maps, 256);
+	if (count <= 0 || !xg_xiso_find(maps, count, "ui.map"))
 	{
 		snprintf(error, error_size, "This disc image has no ui.map: it is not Halo: Combat Evolved.");
 		goto done;
@@ -162,7 +184,7 @@ int xg_extract_maps(const char *image_path, const char *destination, xg_extract_
 		}
 		if (maps[index].directory || length < 5 || strcmp(maps[index].name + length - 4, ".map") ||
 			maps[index].size < sizeof(header) || maps[index].size > MAX_MAP_SIZE ||
-			!read_at(file, base + maps[index].sector * SECTOR, header, sizeof(header)) ||
+			!xg_xiso_read_at(file, vol.base + maps[index].sector * SECTOR, header, sizeof(header)) ||
 			memcmp(header, "daeh", 4) || memcmp(header + 4, "\5\0\0\0", 4) || memcmp(header + 0x7fc, "toof", 4) ||
 			!header[0x40] || !memchr(header + 0x40, 0, 32)) goto bad_maps;
 		if (!*maps_build) memcpy(maps_build, header + 0x40, 32);
@@ -191,7 +213,7 @@ int xg_extract_maps(const char *image_path, const char *destination, xg_extract_
 	for (index = 0; index < count; index++)
 	{
 		FILE *out;
-		uint64_t remaining = maps[index].size, offset = base + maps[index].sector * SECTOR;
+		uint64_t remaining = maps[index].size, offset = vol.base + maps[index].sector * SECTOR;
 		static uint8_t chunk[1 << 20];
 		int fd = openat(partial_fd, maps[index].name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
 		out = fd < 0 ? NULL : fdopen(fd, "wb");

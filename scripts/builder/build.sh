@@ -37,7 +37,7 @@ cd "$ROOT"
 PY=.venv/bin/python
 export HALOPAD_BUILDER=1                              # steps leave tracked repository files unchanged
 INPUT=""; OUT="$ROOT/generated/builder"; IPA=""; KEY_FILE=""; MAC=0; XBOX=0; PC=1
-XBOX_RECORD=""; XBOX_LATEST=0; APP_VERSION=0.3; APP_BUILD=1
+XBOX_RECORD=""; XBOX_LATEST=0; APP_VERSION=0.3; APP_BUILD=1; HALO2=auto; JOBS=$(sysctl -n hw.ncpu 2>/dev/null || echo 6)
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--out) OUT=$2; shift ;;
@@ -45,12 +45,14 @@ while [ $# -gt 0 ]; do
 	--mac) MAC=1 ;;
 	--xbox) XBOX=1 ;;
 	--xbox-only) XBOX=1; PC=0 ;;
+	--halo2) HALO2=1; XBOX=1 ;;
+	--no-halo2) HALO2=0 ;;
 	--xbox-release-record) XBOX_RECORD=$2; shift ;;
 	--xbox-latest) XBOX_LATEST=1 ;;
 	--app-version) APP_VERSION=$2; shift ;;
 	--app-build) APP_BUILD=$2; shift ;;
 	--product-key-file) KEY_FILE=$2; shift ;;
-	--jobs) shift ;;                                  # accepted for PadMint; the steps size themselves
+	--jobs) JOBS=$2; shift ;;
 	-*) echo "unknown option $1" >&2; exit 2 ;;
 	*) INPUT=$1 ;;
 	esac
@@ -244,6 +246,23 @@ if [ $XBOX = 1 ]; then
 	# A failed engine build stops the update. No automatic downgrade.
 	scripts/xbox/build-ios.sh $XSDK_FLAG
 	XBOX_SETTING=on
+	# Build or reuse the pinned Halo 2 engine (zero-JIT AOT + MoltenVK + minimal LGPL FFmpeg).
+	if [ "$HALO2" != 0 ] && { [ "$HALO2" = 1 ] || [ -f scripts/halo2/build-apple.py ]; }; then
+		if [ -x /opt/homebrew/opt/llvm@22/bin/clang ] && [ -x /opt/homebrew/opt/lld@22/bin/ld.lld ]; then
+			step "fetching and building Halo 2 engine (zero-JIT AOT + MoltenVK + LGPL FFmpeg)"
+			sh scripts/halo2/fetch-source.sh >/dev/null
+			sh scripts/halo2/fetch-moltenvk.sh >/dev/null
+			bash scripts/halo2/build-ffmpeg-apple.sh $XSDK_FLAG --jobs "$JOBS"
+			H2_REUSE=()
+			[ ! -f ref/halo2-build/out/halo2_guest.elf ] || H2_REUSE=(--reuse-guest)
+			$PY scripts/halo2/build-apple.py $XSDK_FLAG ${H2_REUSE[@]+"${H2_REUSE[@]}"} --jobs "$JOBS"
+		elif [ "$HALO2" = 1 ]; then
+			echo "missing llvm@22 / lld@22 for Halo 2: brew install llvm@22 lld@22" >&2
+			exit 2
+		else
+			echo "Halo 2 engine skipped: install llvm@22 and lld@22 via Homebrew (brew install llvm@22 lld@22) to include Halo 2."
+		fi
+	fi
 else
 	XBOX_SETTING=off                                  # the Windows edition alone
 fi

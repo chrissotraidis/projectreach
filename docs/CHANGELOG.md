@@ -3,6 +3,20 @@
 Player-facing changes by release. Validation for each release is in the
 [status log](STATUS.md).
 
+- **Unreleased (main): Halo 2 (2004 original Xbox) edition preview.** Adds **Halo 2**
+  as a third card on the edition picker beside **Halo: Combat Evolved (Xbox)** and
+  **Halo Custom Edition (PC)**. Imports your own 2004 retail Halo 2 original Xbox disc
+  image (`.iso` or `.xiso`, build `02.09.27.09809`, no title updates) into an isolated
+  `Documents/Halo 2` folder with strict `default.xbe` SHA-256 and map-checksum checks.
+  Runs `kirklandsig/halo2-decompiled` (`d46f161d`, GPL-3.0-or-later) ahead of time on
+  native Apple ARM64 with zero JIT, Metal via MoltenVK 1.4.2 (Apache-2.0), and minimal
+  LGPL-2.1 FFmpeg 7.1.1 for Bink intro films and WMA music. Includes Widescreen 16:9
+  and Classic 4:3 framing, live **⋯ › Fill Screen**, **⋯ › System Link…** (LAN
+  discovery and manual peer IPs), 4-controller split-screen with CoreHaptics rumble,
+  keyboard/mouse support on Mac Catalyst, sub-pixel touch aiming, isolated saves with
+  automatic pre-update backups, and background thread/audio parking. Halo: Combat
+  Evolved (OpenCE 410) and Halo Custom Edition (PC) remain unchanged. See
+  [Halo 2 status](HALO2-STATUS.md) and [Halo 2 licensing](HALO2-LICENSING.md).
 - **0.3.18: OpenCE 410, network version 44.** Updates the Xbox engine to current
   OpenCE. Hosts send maps to joiners faster, co-op cutscenes are fixed (including
   on dedicated servers and when skipped), public games a player hosts have text

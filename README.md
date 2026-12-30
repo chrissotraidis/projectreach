@@ -16,19 +16,23 @@
   <a href="https://discord.gg/xwHfUD2bxW"><img alt="Join the HaloPad Discord" src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&amp;logoColor=white"></a>
 </p>
 
-**Halo: Combat Evolved on iPhone, iPad and Apple silicon Macs, with the original Xbox campaign and online matches of up to 128 players.**
-HaloPad brings touch controls, controller support, keyboard and mouse, and the
+**Halo: Combat Evolved and Halo 2 on iPhone, iPad and Apple silicon Macs — original Xbox campaigns, split-screen, System Link, and online matches of up to 128 players.**
+HaloPad brings touch controls, controller support with rumble, keyboard and mouse, and the
 PC community's Custom Edition servers to Halo. Play with your own copy of the game.
 
-HaloPad (the codebase is Project Reach) plays two editions. The Xbox edition runs
-[OpenCE](https://github.com/OpenCommunityEdition/OpenCE), the port of the Xbox
-decompilation, built for Apple devices and drawn with Metal through
-[ANGLE](https://chromium.googlesource.com/angle/angle). The optional PC edition
+HaloPad (the codebase is Project Reach) plays three editions. The Halo: Combat Evolved
+Xbox edition runs [OpenCE](https://github.com/OpenCommunityEdition/OpenCE), the port of
+the Xbox decompilation, built for Apple devices and drawn with Metal through
+[ANGLE](https://chromium.googlesource.com/angle/angle). The experimental **Halo 2** Xbox
+edition runs [halo2-decompiled](https://github.com/kirklandsig/halo2-decompiled) (pinned
+commit, zero-JIT ahead-of-time ARM64 translation, Metal via [MoltenVK](https://github.com/KhronosGroup/MoltenVK),
+and minimal LGPL FFmpeg for Bink intro films and WMA music). The optional PC edition
 translates your own Halo Custom Edition 1.10 from x86 to native ARM64 ahead of time
 with [SR](https://github.com/M-HT/SR), and HaloPad supplies the Windows services it
 expects, including Direct3D 9 rendered through Metal. Nothing is compiled on the
-device, so neither edition needs JIT. The touch overlay and ⋯ menu are adapted from
-[SunPad](https://github.com/chrissotraidis/sunpad). See [full credits](docs/CREDITS.md).
+device, so none of the editions need JIT. The touch overlay and ⋯ menu are adapted from
+[SunPad](https://github.com/chrissotraidis/sunpad). See [full credits](docs/CREDITS.md)
+and [Halo 2 licensing & architecture notes](docs/HALO2-LICENSING.md).
 
 > [!IMPORTANT]
 > **HaloPad does not include Halo, and there is no app to download.** You bring your own copy of
@@ -43,23 +47,26 @@ device, so neither edition needs JIT. The touch overlay and ⋯ menu are adapted
 <a id="build-and-install"></a>
 ## Get HaloPad
 
-Start with the Xbox edition. It has the full campaign and the busiest online games,
-it builds on any computer, and it needs only one file from you.
+Start with the Xbox editions (**Halo: Combat Evolved** and **Halo 2**). They include both full
+campaigns, build on any computer through GitHub Actions or on your Mac with PadMint, and need only
+your own retail disc images.
 
 You need:
 
-- a disc image of **Halo: Combat Evolved for the original Xbox** (2001), ending in
-  `.iso` or `.xiso`. The USA (NTSC) version is the one tested. Make it from a disc
-  you own. The file you use in the xemu emulator works too.
+- **For Halo: Combat Evolved (Xbox):** a disc image of **Halo: Combat Evolved for the original Xbox**
+  (2001), ending in `.iso` or `.xiso` (USA/NTSC is the tested version), and about 2 GB free on the
+  device you play on.
+- **For Halo 2 (Xbox):** a disc image of **Halo 2 for the original Xbox** (2004 retail, build
+  `02.09.27.09809`, no title updates), trimmed `.xiso` or full Redump `.iso`, and about 4 to 5 GB
+  free on the device you play on. Make it from a disc you own; the file you use in xemu works too.
 - an iPhone or iPad on iOS or iPadOS 17.4 or later, or an Apple silicon Mac on
   macOS 14.4 or later.
-- about 2 GB free on that device for the maps HaloPad copies out.
 
-Halo for PC, Custom Edition, Anniversary, the Master Chief Collection, later Halo
-games and versions for later Xbox consoles don't work as the disc. The optional
-PC edition, for Custom Edition servers, needs an Apple silicon Mac, the original
-`HaloCESetup.exe` 1.00 installer, your product key and Wine. The
-[player guide](docs/PLAYER_GUIDE.md#what-you-need) has the full requirements.
+Halo for PC, Custom Edition, Anniversary, Halo 2 Vista/PC, Halo 2 title updates, Xbox 360/One/Series
+versions and the Master Chief Collection don't work as Xbox disc images. The optional PC edition, for
+Custom Edition servers, needs an Apple silicon Mac, the original `HaloCESetup.exe` 1.00 installer,
+your product key and Wine. The [player guide](docs/PLAYER_GUIDE.md#what-you-need) has the full
+requirements.
 
 **On an Apple silicon Mac:** install Xcode 26 or later and open it once. Download
 [PadMint](https://github.com/chrissotraidis/padmint/releases/latest) (0.4.12 or
@@ -75,10 +82,11 @@ run's artifact, which holds the iOS IPA, the Mac ZIP and `SHA256SUMS` for 7 days
 Install the IPA with [Sideloadly](https://sideloadly.io) or another tool that signs
 with your own Apple ID. Custom Edition still needs an Apple silicon Mac.
 
-**Add your disc:** on iPhone or iPad, copy the disc image into the **Files** app.
-Open HaloPad, choose **Add Your Xbox Disc**, then **Choose Disc Image**, and wait
-while HaloPad copies the maps. Then press **Play Xbox**. You can delete the disc
-image afterward.
+**Add your disc:** on iPhone or iPad, copy your disc image into the **Files** app.
+Open HaloPad, choose **Add Your Xbox Disc** (for Halo: Combat Evolved) or **Add Your Halo 2 Disc**
+(for Halo 2), pick your disc image, and wait while HaloPad verifies and copies what the game needs.
+Then press **Play Xbox** or **Play Halo 2**. You can delete the disc image afterward. Each edition
+keeps its own separate data folder and saves.
 
 Your build contains Halo game code. Keep it for yourself and never share or upload it.
 
@@ -116,7 +124,8 @@ Pro were not tested for this release.
 | **Mac** | Both editions run on Apple silicon Macs with keyboard and mouse. Custom Edition lists public servers, and the Xbox edition imports your disc and plays the campaign |
 | **Online** | Custom Edition joins public PC servers. The Xbox edition joins internet games through the decompilation's game browser |
 | **Custom maps** | `.map` files import from the ⋯ menu. DLL mods (Chimera, OpenSauce, HAC2) do not load |
-| **Xbox edition** | Preview. Campaign and multiplayer run on a physical iPad. Some textures and effects differ from the original |
+| **Xbox edition (Halo: CE)** | Preview. Campaign and multiplayer run on a physical iPad. Some textures and effects differ from the original |
+| **Halo 2 edition (Xbox)** | Preview. All 15 Campaign missions, all 12 Multiplayer maps, 4-player split-screen, Bink intro films & WMA music, System Link LAN, keyboard/mouse, CoreHaptics rumble, 16:9 Widescreen and Fill Screen verified at 30 FPS on Apple silicon Mac Catalyst and iPad/iPhone Simulators (zero JIT). Physical iPhone/iPad testing pending |
 
 **Known issues:** the first time a map, weapon or effect appears, play can hitch for
 up to a second. Some Xbox textures look softer or different from the original. A few
@@ -134,8 +143,9 @@ See the [status log](docs/STATUS.md), [release notes](docs/CHANGELOG.md) and
 <details>
 <summary><strong>Which Halo file do I need?</strong></summary>
 
-For the Xbox edition, a `.iso` or `.xiso` disc image of Halo: Combat Evolved for
-the original Xbox, ideally the USA (NTSC) version. For the PC edition, the original
+For **Halo: Combat Evolved (Xbox)**, a `.iso` or `.xiso` disc image of the 2001 original Xbox game
+(ideally USA/NTSC). For **Halo 2 (Xbox)**, a `.iso` or `.xiso` disc image of the 2004 original Xbox
+retail game (build `02.09.27.09809`, no title updates). For the **PC edition**, the original
 `HaloCESetup.exe` Custom Edition installer plus your product key. Full details are
 in [What you need](docs/PLAYER_GUIDE.md#what-you-need).
 
@@ -207,9 +217,10 @@ picker and ⋯ menu, and it needs no Apple account.
 <summary><strong>Is this an emulator?</strong></summary>
 
 Not in the usual sense. Custom Edition's x86 code is translated to ARM64 ahead of time
-and runs natively, with no JIT. HaloPad provides the Windows, Direct3D 9, input, audio
-and network pieces it calls into. The Xbox edition is a native port of the decompiled
-game.
+and runs natively, with no JIT. Both Xbox editions are native ahead-of-time ARM64 ports of the
+decompiled games (**OpenCE** for Halo: CE via ANGLE on Metal; **halo2-decompiled** for Halo 2 via
+MoltenVK on Metal, with a zero-JIT NEON vertex evaluator). HaloPad supplies the input, audio,
+windowing and networking services they call into.
 
 </details>
 
@@ -250,15 +261,17 @@ PadMint and the GitHub workflow run the build for you. To work on HaloPad itself
 use an Apple silicon Mac with Xcode 26 or later:
 
 ```sh
-brew install cmake ninja lld llvm sdl3
+brew install cmake ninja lld llvm llvm@22 lld@22 sdl3
 scripts/builder/build.sh --xbox-only --mac --zip HaloPad-Xbox.zip
 ```
 
-The builder downloads the release's recorded OpenCE engine and the pinned ANGLE
-renderer from their own repositories. Run `scripts/check-repo-safety.sh` before
-committing.
+The builder downloads this release's recorded OpenCE engine, pinned ANGLE renderer, pinned
+`halo2-decompiled` commit, pinned MoltenVK, and minimal LGPL FFmpeg from their own repositories.
+Run `scripts/check-repo-safety.sh` before committing.
 
 [Build instructions](docs/BUILDING.md) · [Xbox engine](docs/XBOX-ENGINE.md) ·
+[Halo 2 execution](docs/HALO2-IOS-EXECUTION.md) · [Halo 2 renderer](docs/HALO2-RENDERER.md) ·
+[Halo 2 status](docs/HALO2-STATUS.md) · [Halo 2 licensing](docs/HALO2-LICENSING.md) ·
 [Status](docs/STATUS.md) · [Journal](docs/JOURNAL.md) · [Execution model](docs/EXECUTION-MODEL.md) ·
 [Graphics contract](docs/GRAPHICS-CONTRACT.md) · [D3D9 inventory](docs/D3D9-INVENTORY.md) ·
 [Runtime and networking](docs/G3-RUNTIME.md)

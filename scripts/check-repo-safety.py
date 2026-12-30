@@ -6,7 +6,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROTECTED = ('ref/', 'generated/', 'docs/artifacts/', '.venv/', 'build/')
-SUFFIXES = {'.exe', '.dll', '.xbe', '.map', '.iso', '.dmg', '.ipa', '.dmp', '.pcap', '.pcapng', '.p12', '.pfx', '.mobileprovision'}
+SUFFIXES = {'.exe', '.dll', '.xbe', '.map', '.iso', '.xiso', '.bik', '.dmg', '.ipa', '.dmp', '.pcap', '.pcapng', '.p12', '.pfx', '.mobileprovision'}
 
 def forbidden(name):
     p = pathlib.PurePosixPath(name)

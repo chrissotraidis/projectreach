@@ -1,0 +1,16 @@
+{
+  "name": "ffmpeg",
+  "version": "7.1.1",
+  "url": "https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz",
+  "sha256": "733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1",
+  "license": "LGPL-2.1-or-later",
+  "libavcodec_major": 61,
+  "libavutil_major": 59,
+  "decoders": [
+    "bink",
+    "binkaudio_dct",
+    "binkaudio_rdft",
+    "wmav2"
+  ],
+  "notes": "Minimal LGPL-2.1-or-later build of libavcodec and libavutil only, matching upstream port/library/film_decoder_build.sh for Halo 2 Bink intro films and WMA v2 music across Mac Catalyst, iOS Simulator, and iPhoneOS."
+}

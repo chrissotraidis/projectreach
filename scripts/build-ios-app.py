@@ -70,7 +70,10 @@ XBOX_OUT = ROOT / 'ref' / 'xbox-build' / 'out'
 
 def shown(path):
     """A path for messages: relative inside this checkout, absolute for outputs elsewhere."""
-    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+    try:
+        return path.relative_to(ROOT)
+    except ValueError:
+        return path
 
 
 def xbox_release_tag(revision):
@@ -151,8 +154,26 @@ def xbox_parts(target):
     if 'macabi' in target:
         graphics += ['-framework', 'IOKit']
     # Security verifies the signed network policy (port/ios/HaloPadXboxNetworkPolicy.h).
-    return [ROOT / 'port' / 'ios' / 'HaloPadXbox.m', lib, '-I', str(ROOT / 'port' / 'xbox'), '-I', '/opt/homebrew/include',
-            *graphics, '-framework', 'Security', '-DGLES_SILENCE_DEPRECATION']
+    # Include the Halo 2 shell and disc importer alongside the edition picker.
+    halo2_weak = [
+        '-Wl,-U,_h2_ios_make_view', '-Wl,-U,_h2_ios_view_resized', '-Wl,-U,_h2_ios_start',
+        '-Wl,-U,_h2_ios_frames_presented', '-Wl,-U,_h2_ios_controller_connected',
+        '-Wl,-U,_h2_ios_set_touch_state', '-Wl,-U,_h2_ios_clear_touch_state',
+        '-Wl,-U,_h2_ios_add_look', '-Wl,-U,_h2_ios_key_event', '-Wl,-U,_h2_ios_mouse_button',
+        '-Wl,-U,_h2_ios_mouse_wheel', '-Wl,-U,_h2_ios_set_backgrounded',
+        '-Wl,-U,_h2_ios_set_widescreen', '-Wl,-U,_h2_ios_set_fill_screen', '-Wl,-U,_h2_log_sink',
+    ]
+    halo2_shell = [ROOT / 'port' / 'ios' / 'HaloPadHalo2.m', ROOT / 'port' / 'halo2' / 'h2_xiso.c',
+                   '-I', str(ROOT / 'port' / 'halo2'), *halo2_weak]
+    halo2_lib = ROOT / 'ref' / 'halo2-build' / 'out' / sdk / 'libhalopad-halo2.a'
+    if halo2_lib.is_file():
+        rpath = '@executable_path/../Frameworks' if 'macabi' in target else '@executable_path/Frameworks'
+        halo2_shell += ['-Wl,-force_load', halo2_lib, '-Wl,-rpath,' + rpath, '-framework', 'Metal', '-framework', 'QuartzCore',
+                        '-framework', 'AudioToolbox', '-framework', 'CoreFoundation', '-weak_framework', 'CoreHaptics',
+                        '-Wl,-U,_port_host_fopen', '-Wl,-U,_port_startup_values_missing',
+                        '-Wl,-U,_sound_game_update_waiting']
+    return [ROOT / 'port' / 'ios' / 'HaloPadXbox.m', *halo2_shell, lib, '-I', str(ROOT / 'port' / 'xbox'),
+            '-I', '/opt/homebrew/include', *graphics, '-framework', 'Security', '-DGLES_SILENCE_DEPRECATION']
 
 
 def compile_icon(app, out, target, minimum):
@@ -249,7 +270,9 @@ def sign_built_app(app, identity=None, entitlements=None):
 
 def package(exe, out, work, target=TARGET, identity=None, provisioning=None, product_id=None, *, pc=True, app_version='0.3', app_build='1'):
     validate_app_version(app_version, app_build)
-    xbox = bool(xbox_parts(target))
+    xbox_link = xbox_parts(target)
+    xbox = bool(xbox_link)
+    halo2_linked = any(str(p).endswith('libhalopad-halo2.a') for p in xbox_link)
     if not pc and (not xbox or product_id):
         raise ValueError('Xbox-only packaging requires the Xbox engine and no PC product ID')
     app = out / 'HaloPad.app'
@@ -323,6 +346,71 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
             chromium_license=ROOT / 'assets/notices/Chromium-LICENSE.txt')
         build['notices_schema'] = 1
         (data / 'xbox' / 'build.json').write_text(json.dumps(build, indent=2) + '\n')
+    sdk_name = 'maccatalyst' if mac else 'iphonesimulator' if 'simulator' in target else 'iphoneos'
+    h2_out = ROOT / 'ref' / 'halo2-build' / 'out'
+    h2_lib = h2_out / sdk_name / 'libhalopad-halo2.a'
+    h2_guest = h2_out / 'halo2_guest.elf'
+    h2_manifest = h2_out / sdk_name / 'build.json'
+    if halo2_linked and h2_lib.is_file() and h2_guest.is_file() and h2_manifest.is_file():
+        (data / 'halo2').mkdir(exist_ok=True)
+        shutil.copy2(h2_guest, data / 'halo2' / 'halo2_guest.elf')
+        shutil.copy2(h2_manifest, data / 'halo2' / 'build.json')
+        mvk_xc = ROOT / 'generated' / 'halo2-moltenvk' / 'MoltenVK' / 'MoltenVK' / 'dynamic' / 'MoltenVK.xcframework'
+        fw = (app / 'Contents' / 'Frameworks') if mac else (app / 'Frameworks')
+        if mac:
+            mvk_candidates = [
+                ROOT / 'generated' / 'halo2-moltenvk' / 'MoltenVK' / 'MoltenVK' / 'dynamic' / 'dylib' / 'macOS' / 'libMoltenVK.dylib',
+                mvk_xc / 'macos-arm64_x86_64' / 'MoltenVK.framework' / 'MoltenVK',
+                pathlib.Path('/opt/homebrew/lib/libMoltenVK.dylib'),
+            ]
+            mvk = next((p for p in mvk_candidates if p.is_file()), None)
+            if mvk:
+                fw.mkdir(parents=True, exist_ok=True)
+                dst_mvk = fw / 'libMoltenVK.dylib'
+                shutil.copy2(mvk, dst_mvk)
+                dst_mvk.chmod(0o755)
+                subprocess.run(['install_name_tool', '-id', '@rpath/libMoltenVK.dylib', str(dst_mvk)], check=True)
+                subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_mvk)], check=True)
+        else:
+            slice_name = 'ios-arm64_x86_64-simulator' if 'simulator' in target else 'ios-arm64'
+            mvk_fw = mvk_xc / slice_name / 'MoltenVK.framework'
+            if mvk_fw.is_dir():
+                fw.mkdir(parents=True, exist_ok=True)
+                dst_fw = fw / 'MoltenVK.framework'
+                if dst_fw.exists():
+                    shutil.rmtree(dst_fw)
+                shutil.copytree(mvk_fw, dst_fw)
+                subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_fw)], check=True)
+        # Bundle minimal LGPL-2.1+ FFmpeg (libavcodec + libavutil) for Bink films and WMA music, if built.
+        ff_dir = ROOT / 'ref' / 'halo2-build' / 'ffmpeg' / 'out' / sdk_name
+        notices_dir = res / 'Notices'
+        notices_dir.mkdir(parents=True, exist_ok=True)
+        if mac:
+            for dylib in sorted(ff_dir.glob('libav*.dylib')) if ff_dir.is_dir() else []:
+                fw.mkdir(parents=True, exist_ok=True)
+                dst_lib = fw / dylib.name
+                shutil.copy2(dylib, dst_lib)
+                dst_lib.chmod(0o755)
+                subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_lib)], check=True)
+        else:
+            for fw_src in sorted(ff_dir.glob('libav*.framework')) if ff_dir.is_dir() else []:
+                fw.mkdir(parents=True, exist_ok=True)
+                dst_fw = fw / fw_src.name
+                if dst_fw.exists():
+                    shutil.rmtree(dst_fw)
+                shutil.copytree(fw_src, dst_fw)
+                subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_fw)], check=True)
+        mvk_license = next((p for p in (
+            ROOT / 'generated' / 'halo2-moltenvk' / 'MoltenVK' / 'LICENSE',
+            pathlib.Path('/opt/homebrew/Cellar/molten-vk/1.4.2/LICENSE'),
+        ) if p.is_file()), None)
+        for notice_src, notice_name in (
+            (ff_dir / 'FFmpeg-LGPL-2.1.txt', 'FFmpeg-LGPL-2.1.txt'),
+            (mvk_license, 'MoltenVK-LICENSE.txt'),
+            (ROOT / 'ref' / 'halo2-decompiled' / 'COPYING', 'halo2-decompiled-GPL-3.0.txt'),
+        ):
+            if notice_src and notice_src.is_file():
+                shutil.copy2(notice_src, notices_dir / notice_name)
     if pc:
         for m in sorted((run_core.IMAGE.parent / 'modules').iterdir()):
             if (m / 'image.bin').is_file():
