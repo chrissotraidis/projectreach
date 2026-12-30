@@ -133,6 +133,39 @@ static int metal_setup(void)
 	return 1;
 }
 
+static FILE *g_vid_cap;
+static int g_vid_cap_checked;
+
+static void capture_video_if_requested(const unsigned char *pixels, unsigned w, unsigned h, unsigned pitch)
+{
+	if (!g_vid_cap_checked)
+	{
+		g_vid_cap_checked = 1;
+		const char *path = getenv("H2_VIDEO_CAPTURE");
+		if (path && *path)
+		{
+			g_vid_cap = fopen(path, "wb");
+			if (g_vid_cap)
+			{
+				setvbuf(g_vid_cap, NULL, _IOFBF, 1024 * 1024);
+				h2_logf("VIDEO_CAPTURE_START path=%s", path);
+			}
+		}
+	}
+	if (!g_vid_cap)
+		return;
+	struct { uint64_t pts_ns; uint32_t w, h; } hdr = {
+		clock_gettime_nsec_np(CLOCK_MONOTONIC), w, h
+	};
+	fwrite(&hdr, sizeof(hdr), 1, g_vid_cap);
+	size_t row_bytes = (size_t)w * 4;
+	if (pitch == row_bytes)
+		fwrite(pixels, 1, row_bytes * h, g_vid_cap);
+	else
+		for (unsigned y = 0; y < h; y++)
+			fwrite(pixels + (size_t)y * pitch, 1, row_bytes, g_vid_cap);
+}
+
 static void dump_ppm_if_requested(const unsigned char *pixels, unsigned w, unsigned h, unsigned pitch)
 {
 	const char *path = getenv("H2_FRAME_DUMP");
@@ -249,6 +282,7 @@ static unsigned g_ev_head, g_ev_tail;
 static pthread_mutex_t g_input_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct h2_touch_state g_touch;
 static int g_touch_active;
+static float g_look_acc_x, g_look_acc_y;
 static int g_gamepad_claimed[4];
 
 static void push_ev(int kind, int a, int b)
@@ -280,7 +314,25 @@ void h2_ios_mouse_wheel(int delta)
 
 void h2_ios_add_look(float dx, float dy)
 {
-	push_ev(EV_MOTION, (int)lroundf(dx), (int)lroundf(dy));
+	/* Preserve sub-pixel fractions across 120 Hz ProMotion touch-drag frames so
+	   slow precision aiming never rounds small deltas to zero. */
+	pthread_mutex_lock(&g_input_lock);
+	g_look_acc_x += dx;
+	g_look_acc_y += dy;
+	int ix = (int)truncf(g_look_acc_x);
+	int iy = (int)truncf(g_look_acc_y);
+	g_look_acc_x -= (float)ix;
+	g_look_acc_y -= (float)iy;
+	if (ix || iy)
+	{
+		unsigned next = (g_ev_head + 1) % EV_CAP;
+		if (next != g_ev_tail)
+		{
+			g_evs[g_ev_head] = (struct h2_ev){ EV_MOTION, ix, iy };
+			g_ev_head = next;
+		}
+	}
+	pthread_mutex_unlock(&g_input_lock);
 }
 
 void h2_ios_set_touch_state(const struct h2_touch_state *state)
@@ -297,6 +349,8 @@ void h2_ios_clear_touch_state(void)
 	pthread_mutex_lock(&g_input_lock);
 	memset(&g_touch, 0, sizeof(g_touch));
 	g_touch_active = 0;
+	g_look_acc_x = 0.0f;
+	g_look_acc_y = 0.0f;
 	pthread_mutex_unlock(&g_input_lock);
 }
 
@@ -655,6 +709,7 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 	int count = atomic_fetch_add(&g_frames_presented, 1) + 1;
 	(void)count;
 	dump_ppm_if_requested(pixels, width, height, pitch);
+	capture_video_if_requested(pixels, width, height, pitch);
 	if (atomic_load(&g_backgrounded) || !g_layer)
 		return 1;
 

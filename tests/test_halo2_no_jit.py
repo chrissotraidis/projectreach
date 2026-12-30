@@ -153,6 +153,16 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         idx = h2_m.index('overlayDisplayChanged:(HPOverlay *)overlay')
         self.assertIn('[self rebuildEngineMenu];', h2_m[idx:idx + 220])
 
+    def test_loop9_touch_subpixel_accumulator_av_capture_and_neon_fast_stores(self):
+        win_m = (PORT_H2 / 'h2_apple_window.m').read_text()
+        self.assertIn('g_look_acc_x', win_m)
+        self.assertIn('H2_VIDEO_CAPTURE', win_m)
+        audio_c = (PORT_H2 / 'h2_apple_audio.c').read_text()
+        self.assertIn('AUDIO_CAPTURE_START', audio_c)
+        vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
+        self.assertIn('__builtin_expect(s->omask == 0, 1)', vjit_c)
+        self.assertIn('__builtin_expect(d1 == NULL, 1)', vjit_c)
+
     def test_bundled_ffmpeg_has_no_jit_or_homebrew_deps(self):
         import subprocess
         ff_root = ROOT / 'ref/halo2-build/ffmpeg/out'

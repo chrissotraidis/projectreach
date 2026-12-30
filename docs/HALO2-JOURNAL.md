@@ -274,3 +274,18 @@
     - **iPad Pro 13-inch (M5):** live 16:9 Widescreen Halo 2 (`ipad_l8_3d_title.png`), saved `Halo0001` profile, `1.6%` BG CPU, clean resume.
     - **iPhone 17 Pro:** live 16:9 Widescreen Halo 2 (`iphone_l8_3d_title.png`), saved `Halo0001` profile, `1.2%` BG CPU, clean resume.
   - Unit tests & safety: `test_halo2_*.py` **24/24 PASS**, `test_xbox_*.py` **494/494 PASS (0 skipped)**, `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**.
+
+
+## 2026-12-30 — Loop 9 Sub-Pixel Touch Aiming, Fast NEON Vertex Stores & Synchronized A/V Gameplay Capture (V1–V4)
+- **Changes (`port/halo2/h2_apple_window.m`, `port/halo2/h2_apple_audio.c`, `port/halo2/h2_no_vertex_jit.c`, `tests/test_halo2_no_jit.py`):**
+  1. `port/halo2/h2_apple_window.m`: Added fractional sub-pixel touch-aim accumulator (`g_look_acc_x`, `g_look_acc_y`) inside `h2_ios_add_look()` (cleared on `h2_ios_clear_touch_state()`) so fine touch-drag aiming on 120 Hz ProMotion iPads/iPhones never rounds fractional deltas to zero; added optional zero-overhead timestamped BGRA8 frame capture (`H2_VIDEO_CAPTURE`, `CLOCK_MONOTONIC`).
+  2. `port/halo2/h2_apple_audio.c`: Logged `[HaloPad-H2] AUDIO_CAPTURE_START ns=<CLOCK_MONOTONIC_NS> rate=48000 ch=2` when `H2_AUDIO_CAPTURE` writes its first PCM block for millisecond-accurate A/V lip sync.
+  3. `port/halo2/h2_no_vertex_jit.c`: Hoisted `d1 == NULL` out of inner `L_DOT4_CONST_B`/`L_DOT3_CONST_B`/`L_DPH_CONST_B` loops, added direct `dst_row0` single-component store fast path for `H2_OP_DOT3_REG`/`H2_OP_DOT4_REG`, and added `omask == 0` fast store path in `h2_store_row()`.
+  4. `tests/test_halo2_no_jit.py`: Added `test_loop9_touch_subpixel_accumulator_av_capture_and_neon_fast_stores`.
+- **Verification & Evidence:**
+  - `HALO2_PORT_VERTEX_CODE=check` in live 3D Outskirts: **4,800,000 blocks (~76.8M vertices) verified bit-exact (`0` mismatches)**.
+  - Rebuilt all 3 Apple SDKs (`maccatalyst`, `iphonesimulator`, `iphoneos`, `332/332` imports, `13 MiB` each) and packaged `generated/final-mac/HaloPad-mac.zip` (33 MiB), `generated/final-ios/HaloPad.ipa` (35 MiB), and `generated/final-sim/ios-app-arm64-apple-ios17.4-simulator/HaloPad.app` (`codesign --verify --deep --strict` PASS, `0` `/opt/homebrew` deps).
+  - Recorded and visually verified 52s 16:9 30 FPS **Metropolis ("Ladies Like Armor-Plating")** Campaign gameplay with real synchronized 48 kHz stereo Halo 2 audio (`docs/artifacts/2026-12-30/halo2-demo/halopad-halo2-gameplay-with-audio.mp4`, 24 MB, `1280×720` H.264 + 48 kHz Stereo AAC `192k`, `17 ms` A/V drift across 103.7s, `mean_volume: -19.4 dB`, `max_volume: -0.4 dB`, `0` underruns).
+  - Verified live Loop 9 `HaloPad.app` on **iPad Pro 13-inch (M5) Simulator** (`device_open` + bound `agent-device` + `device_screenshot`): live 3D Halo 2 title + precision touch pan + `1.3%` BG CPU parking.
+  - Unit tests & safety: `test_halo2_*.py` **25/25 PASS**, `test_xbox_*.py` **494/494 PASS (0 skipped)**, `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**.
+  - **Next (Loop 10):** Replace unused upstream `port__link__ask_player.o` (`posix_spawnp` CLI dialog helper) with a zero-spawn stub on Apple builds so `HaloPad.ipa` has zero `posix_spawn` symbols.

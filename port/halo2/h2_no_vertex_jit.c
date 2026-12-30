@@ -287,6 +287,14 @@ static void h2_classify_non_indexed(struct h2_fast_step *f, struct port_row_step
                                                              H2_OP_DPH_CONST_B;
             } else if ((cw & 3) == 0 && (f->neg_mask & 3) == 0 &&
                        (s->vector_op == PORT_VECTOR_DOT3 || s->vector_op == PORT_VECTOR_DOT4)) {
+                if (vc != -1 && oc != -1 && (vc >= 0 || oc >= 0)) {
+                    if (vc >= 0) {
+                        f->dst_row0 = (uint8_t)(s->vector_row + vc);
+                        if (oc >= 0) f->dst_row1 = (uint8_t)(s->output_row + oc);
+                    } else {
+                        f->dst_row0 = (uint8_t)(s->output_row + oc);
+                    }
+                }
                 f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4_REG : H2_OP_DOT3_REG;
             } else {
                 f->op = (s->vector_op == PORT_VECTOR_DOT4) ? H2_OP_DOT4 :
@@ -1174,6 +1182,11 @@ H2_INLINE void h2_rows_init(port_row * __restrict rows, int groups, struct h2_ca
 H2_INLINE void h2_store_row(port_row * __restrict rows, struct h2_fast_step const * __restrict s,
                             int i, int groups, float32x4_t const r[PORT_PROGRAM_GROUPS])
 {
+    if (__builtin_expect(s->omask == 0, 1)) {
+        float32x4_t *vd = (float32x4_t *)rows[s->vrow + i];
+        for (int g = 0; g < groups; g++) vd[g] = r[g];
+        return;
+    }
     uint8_t const bit = (uint8_t)(8u >> i);
     if (s->vmask & bit) {
         float32x4_t *vd = (float32x4_t *)rows[s->vrow + i];
@@ -1250,15 +1263,26 @@ static __attribute__((noinline)) int FN_NAME PARAMS \
         float32x4_t const *a3 = H2_RPTR(s->a[3]); \
         float32x4_t *d0 = (float32x4_t *)rows[s->dst_row0]; \
         float32x4_t *d1 = (s->dst_row1 != 0xFF) ? (float32x4_t *)rows[s->dst_row1] : NULL; \
-        for (int g = 0; g < groups; g++) { \
-            float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
-            float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
-            float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
-            float32x4_t p3 = vmulq_laneq_f32(a3[g], cv, 3); \
-            float32x4_t sum = vaddq_f32(p3, vaddq_f32(p2, vaddq_f32(p0, p1))); \
-            nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
-            d0[g] = sum; \
-            if (d1) d1[g] = sum; \
+        if (__builtin_expect(d1 == NULL, 1)) { \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
+                float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
+                float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
+                float32x4_t p3 = vmulq_laneq_f32(a3[g], cv, 3); \
+                float32x4_t sum = vaddq_f32(p3, vaddq_f32(p2, vaddq_f32(p0, p1))); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; \
+            } \
+        } else { \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
+                float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
+                float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
+                float32x4_t p3 = vmulq_laneq_f32(a3[g], cv, 3); \
+                float32x4_t sum = vaddq_f32(p3, vaddq_f32(p2, vaddq_f32(p0, p1))); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; d1[g] = sum; \
+            } \
         } \
         s++; goto *jt[s->op]; \
     } \
@@ -1271,14 +1295,24 @@ static __attribute__((noinline)) int FN_NAME PARAMS \
         float32x4_t const *a2 = H2_RPTR(s->a[2]); \
         float32x4_t *d0 = (float32x4_t *)rows[s->dst_row0]; \
         float32x4_t *d1 = (s->dst_row1 != 0xFF) ? (float32x4_t *)rows[s->dst_row1] : NULL; \
-        for (int g = 0; g < groups; g++) { \
-            float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
-            float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
-            float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
-            float32x4_t sum = vaddq_f32(p2, vaddq_f32(p0, p1)); \
-            nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
-            d0[g] = sum; \
-            if (d1) d1[g] = sum; \
+        if (__builtin_expect(d1 == NULL, 1)) { \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
+                float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
+                float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
+                float32x4_t sum = vaddq_f32(p2, vaddq_f32(p0, p1)); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; \
+            } \
+        } else { \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
+                float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
+                float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
+                float32x4_t sum = vaddq_f32(p2, vaddq_f32(p0, p1)); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; d1[g] = sum; \
+            } \
         } \
         s++; goto *jt[s->op]; \
     } \
@@ -1292,14 +1326,24 @@ static __attribute__((noinline)) int FN_NAME PARAMS \
         float32x4_t const *a2 = H2_RPTR(s->a[2]); \
         float32x4_t *d0 = (float32x4_t *)rows[s->dst_row0]; \
         float32x4_t *d1 = (s->dst_row1 != 0xFF) ? (float32x4_t *)rows[s->dst_row1] : NULL; \
-        for (int g = 0; g < groups; g++) { \
-            float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
-            float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
-            float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
-            float32x4_t sum = vaddq_f32(vaddq_f32(p2, vaddq_f32(p0, p1)), cw3); \
-            nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
-            d0[g] = sum; \
-            if (d1) d1[g] = sum; \
+        if (__builtin_expect(d1 == NULL, 1)) { \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
+                float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
+                float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
+                float32x4_t sum = vaddq_f32(vaddq_f32(p2, vaddq_f32(p0, p1)), cw3); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; \
+            } \
+        } else { \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t p0 = vmulq_laneq_f32(a0[g], cv, 0); \
+                float32x4_t p1 = vmulq_laneq_f32(a1[g], cv, 1); \
+                float32x4_t p2 = vmulq_laneq_f32(a2[g], cv, 2); \
+                float32x4_t sum = vaddq_f32(vaddq_f32(p2, vaddq_f32(p0, p1)), cw3); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; d1[g] = sum; \
+            } \
         } \
         s++; goto *jt[s->op]; \
     } \
@@ -1311,14 +1355,24 @@ static __attribute__((noinline)) int FN_NAME PARAMS \
         float32x4_t const *b0 = H2_RPTR(s->b[0]); \
         float32x4_t const *b1 = H2_RPTR(s->b[1]); \
         float32x4_t const *b2 = H2_RPTR(s->b[2]); \
-        float32x4_t sums[PORT_PROGRAM_GROUPS]; \
-        for (int g = 0; g < groups; g++) { \
-            float32x4_t sum = vaddq_f32(vmulq_f32(a2[g], b2[g]), \
-                                        vaddq_f32(vmulq_f32(a0[g], b0[g]), vmulq_f32(a1[g], b1[g]))); \
-            nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
-            sums[g] = sum; \
+        if (__builtin_expect(s->dst_row0 != 0xFF && s->dst_row1 == 0xFF, 1)) { \
+            float32x4_t *d0 = (float32x4_t *)rows[s->dst_row0]; \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t sum = vaddq_f32(vmulq_f32(a2[g], b2[g]), \
+                                            vaddq_f32(vmulq_f32(a0[g], b0[g]), vmulq_f32(a1[g], b1[g]))); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; \
+            } \
+        } else { \
+            float32x4_t sums[PORT_PROGRAM_GROUPS]; \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t sum = vaddq_f32(vmulq_f32(a2[g], b2[g]), \
+                                            vaddq_f32(vmulq_f32(a0[g], b0[g]), vmulq_f32(a1[g], b1[g]))); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                sums[g] = sum; \
+            } \
+            H2_PARTS(s->vparts) h2_store_row(rows, s, i, groups, sums); \
         } \
-        H2_PARTS(s->vparts) h2_store_row(rows, s, i, groups, sums); \
         s++; goto *jt[s->op]; \
     } \
  \
@@ -1331,15 +1385,26 @@ static __attribute__((noinline)) int FN_NAME PARAMS \
         float32x4_t const *b1 = H2_RPTR(s->b[1]); \
         float32x4_t const *b2 = H2_RPTR(s->b[2]); \
         float32x4_t const *b3 = H2_RPTR(s->b[3]); \
-        float32x4_t sums[PORT_PROGRAM_GROUPS]; \
-        for (int g = 0; g < groups; g++) { \
-            float32x4_t sum = vaddq_f32(vmulq_f32(a3[g], b3[g]), \
-                                        vaddq_f32(vmulq_f32(a2[g], b2[g]), \
-                                                  vaddq_f32(vmulq_f32(a0[g], b0[g]), vmulq_f32(a1[g], b1[g])))); \
-            nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
-            sums[g] = sum; \
+        if (__builtin_expect(s->dst_row0 != 0xFF && s->dst_row1 == 0xFF, 1)) { \
+            float32x4_t *d0 = (float32x4_t *)rows[s->dst_row0]; \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t sum = vaddq_f32(vmulq_f32(a3[g], b3[g]), \
+                                            vaddq_f32(vmulq_f32(a2[g], b2[g]), \
+                                                      vaddq_f32(vmulq_f32(a0[g], b0[g]), vmulq_f32(a1[g], b1[g])))); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                d0[g] = sum; \
+            } \
+        } else { \
+            float32x4_t sums[PORT_PROGRAM_GROUPS]; \
+            for (int g = 0; g < groups; g++) { \
+                float32x4_t sum = vaddq_f32(vmulq_f32(a3[g], b3[g]), \
+                                            vaddq_f32(vmulq_f32(a2[g], b2[g]), \
+                                                      vaddq_f32(vmulq_f32(a0[g], b0[g]), vmulq_f32(a1[g], b1[g])))); \
+                nan_ok[g] = vandq_u32(nan_ok[g], vceqq_f32(sum, sum)); \
+                sums[g] = sum; \
+            } \
+            H2_PARTS(s->vparts) h2_store_row(rows, s, i, groups, sums); \
         } \
-        H2_PARTS(s->vparts) h2_store_row(rows, s, i, groups, sums); \
         s++; goto *jt[s->op]; \
     } \
  \

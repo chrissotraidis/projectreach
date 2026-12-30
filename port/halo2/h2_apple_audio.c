@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "coreaudio.h"
 
@@ -37,6 +38,7 @@ static unsigned latency;
 static int running;
 static int host_paused;
 static FILE *capture_file;
+static int capture_started;
 
 void h2_audio_set_paused(int paused)
 {
@@ -175,6 +177,7 @@ int sound_coreaudio_open(void)
 		capture_file = fopen(cap, "wb");
 		if (capture_file)
 			setvbuf(capture_file, NULL, _IONBF, 0);
+		capture_started = 0;
 	}
 	latency = 0;
 	next_block = 0;
@@ -216,7 +219,16 @@ static int play(const int16_t *samples, unsigned frames)
 	block->mAudioDataByteSize = frames * 2 * width;
 	memcpy(block->mAudioData, samples, block->mAudioDataByteSize);
 	if (capture_file)
+	{
+		if (!capture_started)
+		{
+			capture_started = 1;
+			fprintf(stderr, "[HaloPad-H2] AUDIO_CAPTURE_START ns=%llu rate=%u ch=%u\n",
+				(unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC),
+				(unsigned)sound_output_rate, width);
+		}
 		fwrite(samples, 1, block->mAudioDataByteSize, capture_file);
+	}
 	pthread_mutex_lock(&queue_op_lock);
 	pthread_mutex_lock(&lock);
 	AudioQueueRef q = queue;
