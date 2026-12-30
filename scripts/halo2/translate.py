@@ -32,7 +32,7 @@ SP_READERS = {"add", "sub", "mov", "and", "orr", "adds", "subs"}
 
 # Conservative register-write classification for safe intra-block x27 base reuse.
 NO_GPR_WRITE_OPS = {
-    "cmp", "cmn", "tst", "fcmp", "fcmpe", "fccmp", "fccmpe",
+    "cmp", "cmn", "ccmp", "ccmn", "tst", "fcmp", "fcmpe", "fccmp", "fccmpe",
     "str", "strb", "strh", "stur", "sturb", "sturh", "stp", "stnp",
     "stlr", "stlrb", "stlrh", "prfm", "nop",
 }
@@ -168,7 +168,8 @@ class Translator:
                 self.cached_base = None
             return
         if op in BRANCH_LABEL or op.startswith("b."):
-            self.cached_base = None
+            if op in ("b", "bl"):
+                self.cached_base = None
             value, match = self.target(args)
             sym = self.imports.get(value)
             if sym and op in ("b", "bl"):
@@ -177,7 +178,6 @@ class Translator:
                 self.emit("\t%s\t%s" % (op, args[:match.start()] + lab(value)))
             return
         if op in INVERT_TB:
-            self.cached_base = None
             value, match = self.target(args)
             skip = "L_%x_s" % address
             self.emit("\t%s\t%s%s" % (INVERT_TB[op], args[:match.start()], skip),
@@ -274,13 +274,19 @@ def main():
             else:
                 missing_syms[addr] = guest_name
 
-    # Route guest memcpy/memmove/memset/memcmp to Apple Silicon native wrappers in h2_runtime.s
-    # instead of translated per-iteration x27/x28 loops from h2_memory.s.
+    # Route guest mem/string helpers to Apple Silicon native wrappers in h2_runtime.s
+    # instead of translated per-byte x27/x28 loops.
     for gname, hsym in (
         ("memcpy", "_h2_guest_memmove"),
         ("memmove", "_h2_guest_memmove"),
         ("memset", "_h2_guest_memset"),
         ("memcmp", "_h2_guest_memcmp"),
+        ("strlen", "_h2_guest_strlen"),
+        ("strcpy", "_h2_guest_strcpy"),
+        ("strncpy", "_h2_guest_strncpy"),
+        ("strcmp", "_h2_guest_strcmp"),
+        ("strncmp", "_h2_guest_strncmp"),
+        ("strchr", "_h2_guest_strchr"),
     ):
         if gname in syms:
             imports[syms[gname]] = hsym

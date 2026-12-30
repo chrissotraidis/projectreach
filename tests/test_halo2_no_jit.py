@@ -105,6 +105,16 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         t.instruction(0x2000011c, 'ldr', 'w6, [x1, #0]')
         self.assertEqual(t.out[-2:], ['\tadd\tx27, x28, w1, uxtw', '\tldr\tw6, [x27, #0]'])
 
+        # Conditional branch fallthrough preserves x27 when next insn is not a barrier.
+        t.instruction(0x20000120, 'cbz', 'w6, 0x20000200')
+        t.instruction(0x20000124, 'ldr', 'w7, [x1, #8]')
+        self.assertEqual(t.out[-2:], ['\tcbz\tw6, L_20000200', '\tldr\tw7, [x27, #8]'])
+
+        # Function call (bl) invalidates x27.
+        t.instruction(0x20000128, 'bl', '0x20000300')
+        t.instruction(0x2000012c, 'ldr', 'w8, [x1, #12]')
+        self.assertEqual(t.out[-2:], ['\tadd\tx27, x28, w1, uxtw', '\tldr\tw8, [x27, #12]'])
+
     def test_loop5_neon_indexed_skinning_and_native_mem_safeguards(self):
         vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
         self.assertIn('H2_OP_DOT4_IDX_B', vjit_c)
@@ -114,9 +124,10 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         self.assertIn('h2_copy_row_n', vjit_c)
         self.assertIn('h2_rows_run_1', vjit_c)
         rt_s = (PORT_H2 / 'h2_runtime.s').read_text()
-        self.assertIn('_h2_guest_memmove:', rt_s)
-        self.assertIn('_h2_guest_memset:', rt_s)
-        self.assertIn('_h2_guest_memcmp:', rt_s)
+        for sym in ('_h2_guest_memmove:', '_h2_guest_memset:', '_h2_guest_memcmp:',
+                    '_h2_guest_strlen:', '_h2_guest_strcpy:', '_h2_guest_strncpy:',
+                    '_h2_guest_strcmp:', '_h2_guest_strncmp:', '_h2_guest_strchr:'):
+            self.assertIn(sym, rt_s)
         bias_cpp = (PORT_H2 / 'pass/h2_host_bias.cpp').read_text()
         self.assertIn('known_biased', bias_cpp)
         self.assertIn('is_biased_allocator_call', bias_cpp)

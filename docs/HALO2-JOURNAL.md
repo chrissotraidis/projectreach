@@ -256,3 +256,21 @@
   - `HALO2_PORT_VERTEX_CODE=check` across 3 heavy multi-viewport workloads: **9,400,000 blocks (~150.4M vertices), 0 mismatches, 0 fallbacks** (`check_cairo_2p`: 2.6M, `check_coag_4p`: 3.4M, `check_waterworks_4p`: 3.4M).
   - 8-second `sample` CPU profile on Cairo Station 2P Co-op: `h2_step_generic` dropped **`34 → <5` samples** (eliminated from top profile!), `h2_step_indexed_fast` dropped **`65 → 48` (-26.2%)**, `port_assemble_named` dropped **`100 → 90` (-10.0%)**, `port_vk_draw_done` dropped **`33 → 27` (-18.2%)**, total vertex engine samples dropped **`335 → 300` (-10.4%)**; warm-cache median `vtx` **`3.15 → 3.13 ms`** (`L7_B1` `2.67 ms`) at `30.00 FPS`.
   - Unit tests & safety: `test_halo2_*.py` **24/24 PASS**, `test_xbox_*.py` **494/494 PASS**, `scripts/check-repo-safety.sh` **PASS**.
+
+
+## 2026-12-30 — Loop 8 Native Guest String Wrappers, Fallthrough `x27` Reuse & Full End-to-End Multi-Platform Regression (U1–U6)
+- **Changes (`port/halo2/h2_runtime.s`, `scripts/halo2/translate.py`, `tests/test_halo2_no_jit.py`):**
+  1. Added native Apple Silicon wrappers `_h2_guest_strlen`, `_h2_guest_strcpy`, `_h2_guest_strncpy`, `_h2_guest_strcmp`, `_h2_guest_strncmp`, and `_h2_guest_strchr` in `port/halo2/h2_runtime.s` and routed them in `scripts/halo2/translate.py` (**341** imports, `0` missing stubs).
+  2. Preserved `x27` base caching across conditional-branch fallthrough (`b.*`, `cbz`/`cbnz`, `tbz`/`tbnz`) and `ccmp`/`ccmn` in `scripts/halo2/translate.py` (**11,075** redundant `add x27` elided across 1,131,107 guest instructions, `+825` over Loop 5).
+- **Verification & Evidence (`docs/artifacts/2026-12-30/halo2-loop8/`):**
+  - Rebuilt all 3 Apple SDKs (`maccatalyst`, `iphonesimulator`, `iphoneos`, `13 MiB` each) and packaged `generated/final-mac/HaloPad-mac.zip` (33 MiB), `generated/final-ios/HaloPad.ipa` (35 MiB), and `generated/final-sim/ios-app-arm64-apple-ios17.4-simulator/HaloPad.app`.
+  - Package audit: Mac `codesign --verify --deep --strict` **PASS**; `otool -L` **0 `/opt/homebrew` deps** across all binaries & frameworks; `0` JIT/`execv`/`PROT_EXEC` symbols (`h2_apple_memory.c` uses `mprotect` solely for `PROT_READ` on read-only data).
+  - Live Mac Catalyst regression:
+    - Bink `intro_60.bik` + WMA music: `3,043,200` bytes stereo PCM, `rms=1199.4`, `peak=11109`, **`0` underruns**.
+    - 100% Keyboard & Mouse 3D gameplay: **`30.01 FPS`**, `11.88 ms` CPU, `3.57 ms` vtx, mouse aim + SMG fire + grenade throw visually confirmed (`2_kbm_before.png` → `2_kbm_after.png`).
+    - 2-Instance System Link LAN Host + Client: both joined and played the same live Slayer match (`3_syslink_host.png`, `3_syslink_client.png`).
+    - 6-Level uninterrupted 160s soak (`Lockout → Zanzibar → Coagulation → Headlong → Waterworks → Foundation`): `crashed=False`, `levels_began=11`, **`kqueue_fds=[1, 1, 1, 1, 1, 1, 1, 1]`**, steady RSS `610.0 MiB`.
+  - Live Dual-Simulator verification (T3 Code `device_open` + bound `agent-device` + `device_screenshot`):
+    - **iPad Pro 13-inch (M5):** live 16:9 Widescreen Halo 2 (`ipad_l8_3d_title.png`), saved `Halo0001` profile, `1.6%` BG CPU, clean resume.
+    - **iPhone 17 Pro:** live 16:9 Widescreen Halo 2 (`iphone_l8_3d_title.png`), saved `Halo0001` profile, `1.2%` BG CPU, clean resume.
+  - Unit tests & safety: `test_halo2_*.py` **24/24 PASS**, `test_xbox_*.py` **494/494 PASS (0 skipped)**, `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**.

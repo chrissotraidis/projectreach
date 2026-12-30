@@ -124,3 +124,82 @@ _h2_guest_memcmp:
 1:
     mov     w0, #0
     ret
+
+    .globl _h2_guest_strlen
+    .p2align 2
+_h2_guest_strlen:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    bl      _strlen
+    mov     w0, w0
+    ldp     x29, x30, [sp], #16
+    ret
+
+    .globl _h2_guest_strcpy
+    .p2align 2
+_h2_guest_strcpy:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    add     x1, x28, w1, uxtw
+    bl      _strcpy
+    mov     w0, w0
+    ldp     x29, x30, [sp], #16
+    ret
+
+    .globl _h2_guest_strncpy
+    .p2align 2
+_h2_guest_strncpy:
+    cbz     w2, 1f
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    add     x1, x28, w1, uxtw
+    mov     w2, w2
+    bl      _strncpy
+    mov     w0, w0
+    ldp     x29, x30, [sp], #16
+    ret
+1:
+    mov     w0, w0
+    ret
+
+    .globl _h2_guest_strcmp
+    .p2align 2
+_h2_guest_strcmp:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    add     x1, x28, w1, uxtw
+    bl      _strcmp
+    ldp     x29, x30, [sp], #16
+    ret
+
+    .globl _h2_guest_strncmp
+    .p2align 2
+_h2_guest_strncmp:
+    cbz     w2, 1f
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    add     x1, x28, w1, uxtw
+    mov     w2, w2
+    bl      _strncmp
+    ldp     x29, x30, [sp], #16
+    ret
+1:
+    mov     w0, #0
+    ret
+
+    .globl _h2_guest_strchr
+    .p2align 2
+_h2_guest_strchr:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    add     x0, x28, w0, uxtw
+    mov     w1, w1
+    bl      _strchr
+    mov     w0, w0
+    ldp     x29, x30, [sp], #16
+    ret
