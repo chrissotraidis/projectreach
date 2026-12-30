@@ -289,3 +289,17 @@
   - Verified live Loop 9 `HaloPad.app` on **iPad Pro 13-inch (M5) Simulator** (`device_open` + bound `agent-device` + `device_screenshot`): live 3D Halo 2 title + precision touch pan + `1.3%` BG CPU parking.
   - Unit tests & safety: `test_halo2_*.py` **25/25 PASS**, `test_xbox_*.py` **494/494 PASS (0 skipped)**, `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**.
   - **Next (Loop 10):** Replace unused upstream `port__link__ask_player.o` (`posix_spawnp` CLI dialog helper) with a zero-spawn stub on Apple builds so `HaloPad.ipa` has zero `posix_spawn` symbols.
+
+
+## 2026-12-30 — Loop 10 Release Readiness, Zero `posix_spawn`, Pinned MoltenVK, CI/PadMint Parity & Full Docs Integration (W1–W5)
+- **Changes:**
+  1. `scripts/halo2/build-apple.py` + `port/halo2/h2_apple_compat.c`: Excluded unused upstream CLI dialog helper `port/link/ask_player.c` (`posix_spawnp`) and replaced it with zero-spawn Apple stubs (`port_bare_name`, `port_ask_for_copy`, `port_ask_to_copy`, `port_progress_*`). All 3 SDK `libhalopad-halo2.a` archives now have **0 `posix_spawn`/`execv`/`fork`/JIT symbols** (`175` objects, `332/332` imports).
+  2. `scripts/build-ios-app.py`: Preferred pinned `generated/halo2-moltenvk/MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib` and `generated/halo2-moltenvk/MoltenVK/LICENSE` for Mac Catalyst builds so GitHub Actions and fresh Macs build cleanly without `brew install molten-vk`.
+  3. `scripts/xbox/candidate.py` + `scripts/builder/build.sh` + `scripts/check-repo-safety.py`: Updated `candidate.audit()` to accept and SHA-256/no-JIT verify optional `data/halo2/{build.json,halo2_guest.elf}` and Halo 2 license notices alongside OpenCE; guarded `HALO2=auto` in `build.sh` when `scripts/halo2/build-apple.py` is absent in isolated fixture tests; added `.xiso` and `.bik` to `check-repo-safety.py`.
+  4. `.github/workflows/{halopad-build.yml,halopad-player-build.yml}` + `padmint.json`: Added `llvm@22` and `lld@22` so GitHub Actions player/release builds and PadMint build Halo 2 automatically alongside OpenCE.
+  5. Documentation parity: Updated `README.md`, `docs/PLAYER_GUIDE.md`, `docs/BUILDING.md`, `docs/CREDITS.md`, `docs/CHANGELOG.md`, `docs/STATUS.md`, and `docs/HALO2-RELEASE-NOTES-DRAFT.md` to cover all three editions consistently.
+  6. `tests/test_halo2_no_jit.py`: Added `test_loop10_zero_posix_spawn_and_candidate_audit_halo2_support`.
+- **Verification & Evidence:**
+  - Full `scripts/builder/build.sh --xbox-only --mac` & `--xbox-only` (`0.3.18/1`) produced `HaloPad-mac.zip` (36.8 MB) and `HaloPad.ipa` (36.9 MB): **`candidate.audit()` PASS** on both with `require_notices=True`, strict `codesign` PASS, `0` `/opt/homebrew` deps, live pinned-MoltenVK Mac Catalyst Vulkan + CoreAudio boot PASS.
+  - Tests & release gates: `prepare_release.py --version 0.3.18` PASS, `test_halo2_*.py` **26/26 PASS**, `test_xbox_*.py` **494/494 OK**, `test_builder_updates.py` **23/23 PASS**, all remaining core test suites PASS, full commit history scan (`0` forbidden hits), `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**.
+  - Merged `codex/halopad-halo2` into `main` and pushed to `origin` per Chris's explicit instruction.

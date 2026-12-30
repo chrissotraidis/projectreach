@@ -118,17 +118,19 @@ The build uses the OpenCE engine recorded for this release, and no secrets, acco
 
 ### Add your Xbox disc
 
-You do this once, after installing.
+You do this once per Xbox edition, after installing.
 
 1. Put your `.iso` or `.xiso` where HaloPad can reach it. On iPhone or iPad, copy it into the
    **Files** app. On a Mac, anywhere works.
-2. Open HaloPad. On the edition picker, choose **Add Your Xbox Disc**, then **Choose Disc Image**,
-   and select your file.
-3. Wait while HaloPad copies the maps (about 2 GB). Then press **Play Xbox**.
+2. Open HaloPad. On the edition picker, choose **Add Your Xbox Disc** (for Halo: Combat Evolved)
+   or **Add Your Halo 2 Disc** (for Halo 2), then **Choose Disc Image**, and select your file.
+3. Wait while HaloPad verifies and copies the game files (about 2 GB for Halo: CE, about 4 to 5 GB
+   for Halo 2). Then press **Play Xbox** or **Play Halo 2**.
 
-HaloPad keeps its own copy of the maps, so you can delete the disc image afterward to save space.
-If your build has only the Xbox edition, Custom Edition shows **Not included in this build**;
-**Add Custom Edition…** explains how to build both later.
+HaloPad keeps its own copy of the files in separate folders (`Documents/Xbox` and `Documents/Halo 2`),
+so you can delete the disc image afterward to save space. If your build has only the Xbox editions,
+Custom Edition shows **Not included in this build**; **Add Custom Edition…** explains how to build
+Custom Edition later.
 
 ### Updating HaloPad
 
@@ -163,38 +165,41 @@ Xbox checkpoints may need a level restart after an engine change.
 
 ## What is HaloPad?
 
-HaloPad (the codebase is Project Reach) brings two editions of Halo: Combat Evolved to iPhone, iPad
-and Apple silicon Macs. When your build includes both, it asks which one to open at launch.
+HaloPad (the codebase is Project Reach) brings three editions of Halo to iPhone, iPad
+and Apple silicon Macs: **Halo: Combat Evolved (Xbox)**, **Halo 2 (Xbox)**, and **Halo Custom Edition (PC)**.
+At launch it opens a picker so you can choose which edition to play.
 
-| | Halo: Combat Evolved (Xbox) | Halo Custom Edition (PC) |
-| --- | --- | --- |
-| Your files | Your Xbox disc image (`.iso` or `.xiso`), added in the app | Your Custom Edition installer and product key |
-| Campaign | The original Xbox campaign | No |
-| Online | Internet and system link games of up to 128 players, with PC, Linux and Android players on OpenCE | Community-run Custom Edition servers and LAN, alongside PC players |
-| Runs on | iPhone, iPad and Mac | iPhone, iPad and Mac |
-| Build on | Any computer: PadMint on a Mac, or GitHub | An Apple silicon Mac with PadMint |
-| How it runs | [OpenCE](https://github.com/OpenCommunityEdition/OpenCE), the port of the Xbox decompilation, built for Apple devices | Your own `haloce.exe` 1.10, translated from x86 to native ARM64 ahead of time |
+| | Halo: Combat Evolved (Xbox) | Halo 2 (Xbox) | Halo Custom Edition (PC) |
+| --- | --- | --- | --- |
+| Your files | Your original Xbox (2001) disc image (`.iso` or `.xiso`), added in the app | Your original Xbox (2004 retail) disc image (`.iso` or `.xiso`), added in the app | Your Custom Edition installer and product key |
+| Campaign | The original Xbox campaign | The original Xbox campaign (all 15 missions) + 2-player co-op | No |
+| Multiplayer | Internet and system link games of up to 128 players (OpenCE) | 12 multiplayer maps, up to 4-player split-screen, and System Link LAN (auto discovery + manual peer IPs) | Community-run Custom Edition servers and LAN, alongside PC players |
+| Runs on | iPhone, iPad and Mac | Apple silicon Mac, iPad and iPhone (Simulators verified; device build audited) | iPhone, iPad and Mac |
+| Build on | Any computer: PadMint on a Mac, or GitHub | Any computer: PadMint on a Mac, or GitHub (`llvm@22` + `lld@22`) | An Apple silicon Mac with PadMint |
+| How it runs | [OpenCE](https://github.com/OpenCommunityEdition/OpenCE), drawn with Metal through ANGLE | [halo2-decompiled](https://github.com/kirklandsig/halo2-decompiled), zero-JIT AOT ARM64 + NEON vertex engine, drawn with Metal through MoltenVK + LGPL FFmpeg (Bink/WMA) | Your own `haloce.exe` 1.10, translated from x86 to native ARM64 ahead of time |
 
 For Custom Edition, HaloPad supplies the Windows services the game expects: Direct3D 9 rendered through
 Metal, DirectInput mapped to touch and controllers, audio, files, the registry and Winsock networking.
-Nothing is compiled on the device, so it needs no JIT. The Xbox edition draws with Metal through ANGLE.
-Both editions share the touch controls and the ⋯ menu, and keep their own saves.
+Nothing is compiled on the device, so none of the editions need JIT. All three editions share the touch
+controls and the ⋯ menu, and each keeps its own saves and data folder.
 
 ## Playing
 
-Create a Halo profile, then use the game's own **Multiplayer** menus to host or join.
+Create a Halo profile, then play Campaign, Split-Screen, or Multiplayer through the game's own menus.
 
-- **⋯ menu:** the same in both editions: touch settings, controller guide, display options,
+- **⋯ menu:** shared across all three editions: touch settings, controller guide, display options,
   **Report a Problem**, **Share Diagnostic Log** and **Switch Edition**. Custom Edition adds keyboard
-  and chat, join by address and custom maps; Xbox adds System Link
-- **Touch:** move and resize the overlay; tune look speed in **Controls › Look Speed & Touch Settings**
+  and chat, join by address and custom maps; both Xbox editions add **System Link…**, and Halo 2 adds
+  a live **Fill Screen** toggle
+- **Touch:** move and resize the overlay; tune look speed in **Controls › Look Speed & Touch Settings**.
+  Halo 2 uses direct 1:1 sub-pixel touch aiming (`HALO2_PORT_WINDOW_MOUSE_AIM=1`)
 - **Mac:** keyboard and mouse as on a PC. The pointer locks while you play. In Custom Edition **Esc**
-  opens Halo's menu and frees it; in the Xbox edition **F12** frees or recaptures it, as on PC. Then
-  click ⋯ for the menu, including **Switch Edition**. Aim too fast or slow? **⋯ › Controls › Mouse
-  Speed** (both editions); Custom Edition's own **Settings › Controls** sensitivity applies on top
-- **Controllers:** connect before opening HaloPad for the most reliable result. In menus the D-pad
-  moves, **A** selects, **B** goes back and **Menu** pauses. Halo's "Button 6" pickup is **RB**
-- **Leaving a match:** **⋯ › Open Leave Game Menu…**, then **Leave Game**
-- **Resolution:** 800 × 600 (4:3) by default. Halo's **Settings › Video** goes up to the screen's own
-  size; 1280 × 720 is true widescreen, or use **Fill** to stretch 4:3
+  opens Halo's menu and frees it; in both Xbox editions **F12** frees or recaptures it. Then click ⋯
+  for the menu, including **Switch Edition**. Aim too fast or slow? **⋯ › Controls › Mouse Speed**
+- **Controllers:** connect before opening HaloPad for the most reliable result. Up to 4 controllers work
+  simultaneously in Halo 2 split-screen, with native dual-motor `CoreHaptics` rumble. In menus the D-pad
+  moves, **A** selects, **B** goes back and **Menu** pauses. Halo: CE's "Button 6" pickup is **RB**
+- **Leaving a match:** **⋯ › Open Leave Game Menu…**, then **Leave Game** (or Pause → Save and Quit / End Game in Halo 2)
+- **Display & widescreen:** in Halo: CE, 800 × 600 (4:3) is default and 1280 × 720 is widescreen; in
+  Halo 2, pick **Widescreen 16:9** (default) or **Classic 4:3** on the Halo 2 card and toggle **⋯ › Fill Screen** anytime
 - **Recording:** play a warm-up match on the same map first, so new effects don't hitch on camera

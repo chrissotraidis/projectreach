@@ -185,9 +185,18 @@ def audit(path, platform, selected, version, build, *, allow_profile=False, requ
                 or info.get('CFBundleSupportedPlatforms') != ['MacOSX' if mac else 'iPhoneOS']):
             raise ValueError('packaged application identity differs from candidate')
         data = resources + '/data/'
+        data_files = {name for name in names if name.startswith(data) and not name.endswith('/')}
         expected = {data + 'xbox/' + name for name in ('build.json', 'halo_guest.elf', 'brokers.txt')}
-        if {name for name in names if name.startswith(data) and not name.endswith('/')} != expected:
+        halo2_expected = {data + 'halo2/' + name for name in ('build.json', 'halo2_guest.elf')}
+        has_halo2 = any(name.startswith(data + 'halo2/') for name in data_files)
+        if data_files != (expected | halo2_expected if has_halo2 else expected):
             raise ValueError('candidate must contain only Xbox engine data, no PC or player data')
+        if has_halo2:
+            h2_engine = json.loads(archive.read(data + 'halo2/build.json'))
+            if h2_engine.get('jit') is not False:
+                raise ValueError('packaged Halo 2 engine must be non-JIT')
+            if hashlib.sha256(archive.read(data + 'halo2/halo2_guest.elf')).hexdigest() != h2_engine.get('guest_sha256'):
+                raise ValueError('packaged Halo 2 guest checksum mismatch')
         engine = json.loads(archive.read(data + 'xbox/build.json'))
         if any(engine.get(key) != selected[key] for key in ('revision', 'release')):
             raise ValueError('packaged engine differs from resolved release')
@@ -199,11 +208,17 @@ def audit(path, platform, selected, version, build, *, allow_profile=False, requ
             raise ValueError('empty multiplayer broker configuration')
         notice_root = resources + '/Notices/'
         notice_names = {name for name in names if name.startswith(notice_root) and not name.endswith('/')}
+        core_notices = {notice_root + 'manifest.json', notice_root + 'THIRD-PARTY-NOTICES.txt'}
+        optional_halo2_notices = (
+            {notice_root + name for name in (
+                'FFmpeg-LGPL-2.1.txt', 'MoltenVK-LICENSE.txt', 'halo2-decompiled-GPL-3.0.txt')}
+            if has_halo2 else set()
+        )
         # Historical private candidates predate bundled notices and remain retrievable.
         # Every new package declares the schema, so stripping both files fails too.
         if require_notices or engine.get('notices_schema') is not None or notice_names:
-            if engine.get('notices_schema') != 1 or notice_names != {
-                    notice_root + 'manifest.json', notice_root + 'THIRD-PARTY-NOTICES.txt'}:
+            if (engine.get('notices_schema') != 1 or not core_notices <= notice_names
+                    or not notice_names <= (core_notices | optional_halo2_notices)):
                 raise ValueError('packaged component notice inventory is incomplete')
             notices.validate(json.loads(archive.read(notice_root + 'manifest.json')),
                              archive.read(notice_root + 'THIRD-PARTY-NOTICES.txt'), engine['revision'])

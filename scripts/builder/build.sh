@@ -247,7 +247,7 @@ if [ $XBOX = 1 ]; then
 	scripts/xbox/build-ios.sh $XSDK_FLAG
 	XBOX_SETTING=on
 	# Build or reuse the pinned Halo 2 engine (zero-JIT AOT + MoltenVK + minimal LGPL FFmpeg).
-	if [ "$HALO2" != 0 ]; then
+	if [ "$HALO2" != 0 ] && { [ "$HALO2" = 1 ] || [ -f scripts/halo2/build-apple.py ]; }; then
 		if [ -x /opt/homebrew/opt/llvm@22/bin/clang ] && [ -x /opt/homebrew/opt/lld@22/bin/ld.lld ]; then
 			step "fetching and building Halo 2 engine (zero-JIT AOT + MoltenVK + LGPL FFmpeg)"
 			sh scripts/halo2/fetch-source.sh >/dev/null

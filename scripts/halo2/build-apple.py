@@ -45,7 +45,7 @@ LEFT_OUT = re.compile(
     r'windows|alsa\.c|pulse\.c|evdev|older_linux|arm_faults|sse_fixup|window_system|'
     r'window/window_library|graphics/graphics_program_code|'
     r'runtime/memory|runtime/code_memory|runtime/places_linux|sound/android|'
-    r'runtime/player|library/(blocks|checksum|encode|pages)|online/voice_'
+    r'runtime/player|link/ask_player|library/(blocks|checksum|encode|pages)|online/voice_'
 )
 MATH = 'acos asin atan atan2 ceil cos exp floor fmod log log10 pow sin sqrt tan'.split()
 IMAGE_DEFS = 'BbDdRrGgSsTtWwVv'

@@ -381,6 +381,69 @@ int main(int argc, char **argv) {
             out = subprocess.check_output([str(exe), td], text=True)
             self.assertIn('LOOP4_STRESS_OK', out)
 
+    def test_loop10_zero_posix_spawn_and_candidate_audit_halo2_support(self):
+        """Loop 10: zero posix_spawn/fork/execv in libhalopad-halo2.a and candidate.audit Halo 2 validation."""
+        import hashlib, json, plistlib, subprocess, sys, tempfile, zipfile
+        from unittest.mock import patch
+
+        build_apple = (ROOT / 'scripts/halo2/build-apple.py').read_text()
+        self.assertIn('link/ask_player', build_apple)
+        compat = (PORT_H2 / 'h2_apple_compat.c').read_text()
+        for sym in ('port_bare_name', 'port_ask_for_copy', 'port_ask_to_copy', 'port_progress_begin'):
+            self.assertIn(sym, compat)
+
+        for sdk in ('maccatalyst', 'iphonesimulator', 'iphoneos'):
+            lib = ROOT / 'ref/halo2-build/out' / sdk / 'libhalopad-halo2.a'
+            if not lib.is_file():
+                continue
+            undef = subprocess.check_output(['nm', '-u', str(lib)], text=True, stderr=subprocess.DEVNULL)
+            for forbidden in ('posix_spawn', 'execv', 'pthread_jit_write_protect', 'sys_icache_invalidate'):
+                self.assertNotIn(forbidden, undef, f'forbidden symbol {forbidden} in {lib}')
+
+        sys.path.insert(0, str(ROOT / 'scripts/xbox'))
+        import candidate
+        selected = {'revision': 'a' * 40, 'release': 'build-410', 'channel': 'release'}
+        h2_guest = b'halo2-guest-fixture'
+        h2_manifest = {'schema': 1, 'jit': False, 'guest_sha256': hashlib.sha256(h2_guest).hexdigest()}
+
+        def make_pkg(path, h2_meta=None, h2_bytes=h2_guest, extra_notices=()):
+            bundle = 'Payload/HaloPad.app'
+            info = {'CFBundleIdentifier': 'dev.halopad.HaloPad', 'CFBundleShortVersionString': '0.3.18',
+                    'CFBundleVersion': '9', 'CFBundleSupportedPlatforms': ['iPhoneOS']}
+            engine = {**selected, 'guest_sha256': hashlib.sha256(b'xbox').hexdigest(),
+                      'network_version': 44, 'notices_schema': 1}
+            notice_text = b'HaloPad third-party notices\n'
+            notice_manifest = {'schema': 1, 'engine_revision': selected['revision'],
+                               'notices_sha256': hashlib.sha256(notice_text).hexdigest(),
+                               'components': [{'source': 'OpenCE/LICENSE'}]}
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr(bundle + '/Info.plist', plistlib.dumps(info))
+                z.writestr(bundle + '/data/xbox/build.json', json.dumps(engine))
+                z.writestr(bundle + '/data/xbox/halo_guest.elf', b'xbox')
+                z.writestr(bundle + '/data/xbox/brokers.txt', 'broker.invalid')
+                z.writestr(bundle + '/Notices/manifest.json', json.dumps(notice_manifest))
+                z.writestr(bundle + '/Notices/THIRD-PARTY-NOTICES.txt', notice_text)
+                if h2_meta is not None:
+                    z.writestr(bundle + '/data/halo2/build.json', json.dumps(h2_meta))
+                    z.writestr(bundle + '/data/halo2/halo2_guest.elf', h2_bytes)
+                for n in extra_notices:
+                    z.writestr(bundle + '/Notices/' + n, 'license text')
+
+        with tempfile.TemporaryDirectory() as td, patch.object(candidate.subprocess, 'run'):
+            good = pathlib.Path(td) / 'good.ipa'
+            make_pkg(good, h2_manifest, extra_notices=('FFmpeg-LGPL-2.1.txt', 'MoltenVK-LICENSE.txt', 'halo2-decompiled-GPL-3.0.txt'))
+            candidate.audit(good, 'ios', selected, '0.3.18', '9', require_notices=True)
+
+            bad_sha = pathlib.Path(td) / 'bad_sha.ipa'
+            make_pkg(bad_sha, h2_manifest, h2_bytes=b'tampered')
+            with self.assertRaisesRegex(ValueError, 'Halo 2 guest checksum'):
+                candidate.audit(bad_sha, 'ios', selected, '0.3.18', '9', require_notices=True)
+
+            bad_jit = pathlib.Path(td) / 'bad_jit.ipa'
+            make_pkg(bad_jit, {**h2_manifest, 'jit': True})
+            with self.assertRaisesRegex(ValueError, 'non-JIT'):
+                candidate.audit(bad_jit, 'ios', selected, '0.3.18', '9', require_notices=True)
+
 
 if __name__ == '__main__':
     unittest.main()

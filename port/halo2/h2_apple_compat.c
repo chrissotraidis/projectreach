@@ -329,3 +329,40 @@ void *port_mac_dlopen(const char *name, int mode)
 	}
 	return dlopen(name, mode);
 }
+
+/* ---- Zero-spawn Apple replacements for upstream port/link/ask_player.c ----
+   HaloPad imports discs through UIKit and passes HALO2_PORT_DRIVE_D / HALO2_PORT_XBE
+   directly, so upstream's zenity/kdialog posix_spawnp helper is never needed. */
+
+void port_bare_name(char *name)
+{
+	if (!name) return;
+	size_t length = strlen(name), first = 0;
+	while (length && strchr(" \t\r\n", name[length - 1]))
+		length--;
+	while (first < length && strchr(" \t", name[first]))
+		first++;
+	if (length - first >= 2 && (name[first] == '"' || name[first] == '\'') && name[length - 1] == name[first])
+		first++, length--;
+	if (length - first > 7 && strncmp(name + first, "file://", 7) == 0)
+		first += 7;
+	memmove(name, name + first, length - first);
+	name[length - first] = '\0';
+}
+
+int port_ask_for_copy(const char *text, char *name, size_t size)
+{
+	(void)text;
+	if (name && size) name[0] = '\0';
+	return 2; /* PORT_ANSWER_NO_WAY */
+}
+
+int port_ask_to_copy(const char *text)
+{
+	(void)text;
+	return -1;
+}
+
+void port_progress_begin(const char *text) { (void)text; }
+int port_progress_say(int hundredths) { (void)hundredths; return 0; }
+void port_progress_end(void) {}

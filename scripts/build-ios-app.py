@@ -359,8 +359,9 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
         fw = (app / 'Contents' / 'Frameworks') if mac else (app / 'Frameworks')
         if mac:
             mvk_candidates = [
-                pathlib.Path('/opt/homebrew/lib/libMoltenVK.dylib'),
+                ROOT / 'generated' / 'halo2-moltenvk' / 'MoltenVK' / 'MoltenVK' / 'dynamic' / 'dylib' / 'macOS' / 'libMoltenVK.dylib',
                 mvk_xc / 'macos-arm64_x86_64' / 'MoltenVK.framework' / 'MoltenVK',
+                pathlib.Path('/opt/homebrew/lib/libMoltenVK.dylib'),
             ]
             mvk = next((p for p in mvk_candidates if p.is_file()), None)
             if mvk:
@@ -399,12 +400,16 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
                     shutil.rmtree(dst_fw)
                 shutil.copytree(fw_src, dst_fw)
                 subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_fw)], check=True)
+        mvk_license = next((p for p in (
+            ROOT / 'generated' / 'halo2-moltenvk' / 'MoltenVK' / 'LICENSE',
+            pathlib.Path('/opt/homebrew/Cellar/molten-vk/1.4.2/LICENSE'),
+        ) if p.is_file()), None)
         for notice_src, notice_name in (
             (ff_dir / 'FFmpeg-LGPL-2.1.txt', 'FFmpeg-LGPL-2.1.txt'),
-            (pathlib.Path('/opt/homebrew/Cellar/molten-vk/1.4.2/LICENSE'), 'MoltenVK-LICENSE.txt'),
+            (mvk_license, 'MoltenVK-LICENSE.txt'),
             (ROOT / 'ref' / 'halo2-decompiled' / 'COPYING', 'halo2-decompiled-GPL-3.0.txt'),
         ):
-            if notice_src.is_file():
+            if notice_src and notice_src.is_file():
                 shutil.copy2(notice_src, notices_dir / notice_name)
     if pc:
         for m in sorted((run_core.IMAGE.parent / 'modules').iterdir()):
