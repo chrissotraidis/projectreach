@@ -295,6 +295,16 @@ class Halo2DiscImportTests(unittest.TestCase):
         self.assertIn('checksum', msg)
         self.assertFalse((self.dest / 'default.xbe').exists())
         self.assertFalse((self.dest / 'maps').exists())
+        # Failed import must clean up its temporary staging directory so no multi-GB orphan remains.
+        self.assertEqual([p.name for p in self.dest.glob('halo2.import-*')], [])
+
+    def test_dotdot_entry_is_rejected(self):
+        tree, xbe_sha = valid_h2_tree()
+        tree['maps']['..'] = b'escape-attempt'
+        rc, _, msg, _ = self.run_import(build_xiso(tree), expected_hash=xbe_sha)
+        self.assertEqual(rc, -1)
+        self.assertTrue(msg)
+        self.assertFalse(self.dest.exists())
 
     def test_redump_partition_offset_and_zero_tail_and_symlink_refusal(self):
         # Full Redump-style partition offset (0x2080000) succeeds.

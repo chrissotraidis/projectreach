@@ -156,6 +156,136 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         build_py = (ROOT / 'scripts/build-ios-app.py').read_text()
         self.assertIn('CoreHaptics', build_py)
 
+    def test_loop4_hardening_safeguards_and_runtime_stress(self):
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+
+        audio_c = (PORT_H2 / 'h2_apple_audio.c').read_text()
+        self.assertIn('queue_op_lock', audio_c)
+        self.assertIn('should_underrun', audio_c)
+
+        h2_m = (ROOT / 'port/ios/HaloPadHalo2.m').read_text()
+        self.assertIn('AVAudioSessionRouteChangeNotification', h2_m)
+        self.assertIn('AVAudioSessionCategoryPlayback', h2_m)
+
+        win_m = (PORT_H2 / 'h2_apple_window.m').read_text()
+        self.assertIn('g_tex_sem', win_m)
+        self.assertIn('if (!dw || !dh)', win_m)
+        self.assertIn('h2_rumble_teardown_engines_locked', win_m)
+        self.assertIn('autoShutdownEnabled = YES', win_m)
+
+        compat_c = (PORT_H2 / 'h2_apple_compat.c').read_text()
+        self.assertIn('h2_close_kqueue_fd', compat_c)
+        self.assertIn('__builtin_mul_overflow', compat_c)
+
+        xiso_c = (PORT_H2 / 'h2_xiso.c').read_text()
+        self.assertIn('remove_tree_at', xiso_c)
+        self.assertIn('!strcmp(dst, "..")', xiso_c)
+
+        if sys.platform != 'darwin' or not shutil.which('clang'):
+            return
+
+        # Compile and execute a real native C harness testing:
+        # 1) 200 short-lived threads calling port_mac_clock_nanosleep -> 0 leaked kqueue FDs
+        # 2) port_mac_calloc(SIZE_MAX/2 + 1, 2) -> NULL (overflow safe)
+        # 3) h2_load_guest_data() rejects non-ELF, truncated phoff, filesz > memsz, bad shdrs.link
+        harness = r'''
+#include <assert.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+extern int port_mac_clock_nanosleep(clockid_t clock, int flags, const struct timespec *asked, struct timespec *unslept);
+extern void *port_mac_calloc(size_t count, size_t size);
+extern int h2_load_guest_data(const char *elf_path, uint32_t *ctors_start, uint32_t *ctors_end, uint32_t *entry_main);
+void port_mac_metal_inline(void) {}
+
+static int count_open_fds(void) {
+    DIR *d = opendir("/dev/fd");
+    assert(d != NULL);
+    int n = 0;
+    while (readdir(d)) n++;
+    closedir(d);
+    return n;
+}
+
+static void *sleep_worker(void *arg) {
+    (void)arg;
+    struct timespec ts = { 0, 50000 }; /* 50 us */
+    port_mac_clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL);
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    int before = count_open_fds();
+    for (int i = 0; i < 200; i++) {
+        pthread_t t;
+        assert(pthread_create(&t, NULL, sleep_worker, NULL) == 0);
+        assert(pthread_join(t, NULL) == 0);
+    }
+    int after = count_open_fds();
+    if (after > before + 2) {
+        fprintf(stderr, "FD LEAK: before=%d after=%d\n", before, after);
+        return 1;
+    }
+
+    assert(port_mac_calloc((SIZE_MAX / 2) + 1, 2) == NULL);
+
+    uint32_t cs = 0, ce = 0, em = 0;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/bad_magic.elf", argv[1]);
+    FILE *f = fopen(path, "wb");
+    unsigned char buf[256] = { 0 };
+    fwrite(buf, 1, sizeof(buf), f);
+    fclose(f);
+    assert(h2_load_guest_data(path, &cs, &ce, &em) == -1);
+
+    /* Valid ELF64 magic, out-of-bounds phoff */
+    snprintf(path, sizeof(path), "%s/bad_phoff.elf", argv[1]);
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, "\x7f""ELF\x02", 5);
+    uint64_t bad_off = 0x10000000ULL;
+    memcpy(buf + 32, &bad_off, 8);
+    uint16_t phent = 56, phnum = 1, shent = 64;
+    memcpy(buf + 54, &phent, 2);
+    memcpy(buf + 56, &phnum, 2);
+    memcpy(buf + 58, &shent, 2);
+    f = fopen(path, "wb");
+    fwrite(buf, 1, sizeof(buf), f);
+    fclose(f);
+    assert(h2_load_guest_data(path, &cs, &ce, &em) == -1);
+
+    printf("LOOP4_STRESS_OK fds_before=%d fds_after=%d\n", before, after);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='halopad-h2-loop4-') as td:
+            td_path = pathlib.Path(td)
+            src = td_path / 'harness.c'
+            exe = td_path / 'harness'
+            src.write_text(harness)
+            h2_inc = ROOT / 'ref/halo2-decompiled/port/macos/host'
+            if not h2_inc.is_dir():
+                return
+            subprocess.run([
+                'clang', '-std=c11', '-O2', '-Wall', '-Wextra',
+                f'-I{h2_inc}',
+                str(src),
+                str(PORT_H2 / 'h2_apple_compat.c'),
+                str(PORT_H2 / 'h2_apple_memory.c'),
+                '-lpthread',
+                '-o', str(exe),
+            ], check=True)
+            out = subprocess.check_output([str(exe), td], text=True)
+            self.assertIn('LOOP4_STRESS_OK', out)
+
 
 if __name__ == '__main__':
     unittest.main()

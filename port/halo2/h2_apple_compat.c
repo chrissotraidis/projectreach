@@ -60,23 +60,53 @@ int port_mac_mutex_clocklock(pthread_mutex_t *m, clockid_t clock, const struct t
 	}
 }
 
+static pthread_key_t h2_kqueue_key;
+static pthread_once_t h2_kqueue_once = PTHREAD_ONCE_INIT;
+static mach_timebase_info_data_t h2_timebase;
+
+static void h2_close_kqueue_fd(void *value)
+{
+	int fd = (int)(intptr_t)value - 1;
+	if (fd >= 0)
+		close(fd);
+}
+
+static void h2_init_kqueue_key(void)
+{
+	mach_timebase_info(&h2_timebase);
+	pthread_key_create(&h2_kqueue_key, h2_close_kqueue_fd);
+}
+
+static int h2_thread_kqueue(void)
+{
+	pthread_once(&h2_kqueue_once, h2_init_kqueue_key);
+	void *raw = pthread_getspecific(h2_kqueue_key);
+	if (raw)
+		return (int)(intptr_t)raw - 1;
+	int fd = kqueue();
+	if (fd >= 0)
+	{
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		if (pthread_setspecific(h2_kqueue_key, (void *)(intptr_t)(fd + 1)) != 0)
+		{
+			close(fd);
+			return -1;
+		}
+	}
+	return fd;
+}
+
 int port_mac_clock_nanosleep(clockid_t clock, int flags, const struct timespec *asked, struct timespec *unslept)
 {
 	struct timespec rest = flags ? left_until(clock, asked) : *asked;
-	static __thread int queue = -1;
-	static mach_timebase_info_data_t base;
-	if (queue < 0)
-	{
-		mach_timebase_info(&base);
-		queue = kqueue();
-	}
+	int queue = h2_thread_kqueue();
 	uint64_t ns = (uint64_t)rest.tv_sec * 1000000000u + (uint64_t)rest.tv_nsec;
 	if (queue >= 0 && ns)
 	{
 		struct kevent64_s timer, fired;
 		EV_SET64(&timer, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
 			NOTE_ABSOLUTE | NOTE_MACHTIME | NOTE_CRITICAL | NOTE_LEEWAY,
-			mach_absolute_time() + ns * base.denom / base.numer, 0, 0, 0);
+			mach_absolute_time() + ns * h2_timebase.denom / h2_timebase.numer, 0, 0, 0);
 		if (kevent64(queue, &timer, 1, &fired, 1, 0, NULL) == 1 && !(fired.flags & EV_ERROR))
 			return 0;
 		if (errno == EINTR)
@@ -228,7 +258,13 @@ int port_mac_thread_detach(pthread_t thread)
 /* ---- Heap calls inside h2_guest_base ---- */
 
 void *port_mac_malloc(size_t size) { return window_alloc(size, 0); }
-void *port_mac_calloc(size_t count, size_t size) { return window_alloc(count * size, 1); }
+void *port_mac_calloc(size_t count, size_t size)
+{
+	size_t total = 0;
+	if (__builtin_mul_overflow(count, size, &total))
+		return NULL;
+	return window_alloc(total, 1);
+}
 
 char *port_mac_strdup(const char *text)
 {

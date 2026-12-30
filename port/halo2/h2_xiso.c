@@ -8,6 +8,7 @@
 #include "h2_xiso.h"
 
 #include <CommonCrypto/CommonDigest.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -71,6 +72,8 @@ static int normalize_name(const char *src, char *dst, size_t dst_size)
 		dst[i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : (char)c;
 	}
 	dst[len] = '\0';
+	if (!strcmp(dst, ".") || !strcmp(dst, ".."))
+		return 0;
 	return 1;
 }
 
@@ -96,10 +99,11 @@ static int plan_add(struct h2_plan *plan, const char *relpath, uint32_t sector, 
 		plan->items = grown;
 		plan->capacity = next;
 	}
-	struct h2_copy_item *item = &plan->items[plan->count++];
+	struct h2_copy_item *item = &plan->items[plan->count];
 	int n = snprintf(item->relpath, sizeof(item->relpath), "%s", relpath);
 	if (n < 0 || (size_t)n >= sizeof(item->relpath))
 		return -1;
+	plan->count++;
 	item->sector = sector;
 	item->size = size;
 	item->is_map = is_map;
@@ -365,6 +369,37 @@ static int write_all_fd(int fd, const uint8_t *buf, size_t len)
 	return 0;
 }
 
+static void remove_tree_at(int parent_fd, const char *name, int depth)
+{
+	if (parent_fd < 0 || !name || !*name || depth > 16)
+		return;
+	int fd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (fd < 0)
+	{
+		unlinkat(parent_fd, name, 0);
+		return;
+	}
+	DIR *dir = fdopendir(fd);
+	if (!dir)
+	{
+		close(fd);
+		return;
+	}
+	struct dirent *ent;
+	while ((ent = readdir(dir)) != NULL)
+	{
+		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+			continue;
+		struct stat st;
+		if (fstatat(dirfd(dir), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode))
+			remove_tree_at(dirfd(dir), ent->d_name, depth + 1);
+		else
+			unlinkat(dirfd(dir), ent->d_name, 0);
+	}
+	closedir(dir);
+	unlinkat(parent_fd, name, AT_REMOVEDIR);
+}
+
 int h2_extract_disc_with_xbe_sha256(const char *image_path, const char *destination,
 	const char *expected_xbe_sha256, xg_extract_progress progress, void *context,
 	char *build, size_t build_size, char *error, size_t error_size)
@@ -379,6 +414,7 @@ int h2_extract_disc_with_xbe_sha256(const char *image_path, const char *destinat
 	struct stat info;
 	int dest_fd = -1, stage_fd = -1, result = -1;
 	char stage_path[1100];
+	const char *stage_name = NULL;
 	int has_bink = 0;
 
 	if (build_size) *build = '\0';
@@ -602,7 +638,7 @@ int h2_extract_disc_with_xbe_sha256(const char *image_path, const char *destinat
 		snprintf(error, error_size, "Could not create a staging folder (is there room for about 5 GB?).");
 		goto done;
 	}
-	const char *stage_name = strrchr(stage_path, '/') + 1;
+	stage_name = strrchr(stage_path, '/') + 1;
 	stage_fd = openat(dest_fd, stage_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 	if (stage_fd < 0)
 	{
@@ -707,6 +743,8 @@ done:
 	free(chunk);
 	free(plan.items);
 	if (stage_fd >= 0) close(stage_fd);
+	if (result != 0 && dest_fd >= 0 && stage_name)
+		remove_tree_at(dest_fd, stage_name, 0);
 	if (dest_fd >= 0) close(dest_fd);
 	if (file) fclose(file);
 	free(root);

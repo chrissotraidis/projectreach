@@ -29,6 +29,7 @@ static AudioQueueRef queue;
 static AudioQueueBufferRef blocks[block_count];
 static unsigned frames_in[block_count];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t queue_op_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t returned = PTHREAD_COND_INITIALIZER;
 static unsigned next_block;
 static unsigned width;
@@ -39,6 +40,7 @@ static FILE *capture_file;
 
 void h2_audio_set_paused(int paused)
 {
+	pthread_mutex_lock(&queue_op_lock);
 	pthread_mutex_lock(&lock);
 	host_paused = paused ? 1 : 0;
 	AudioQueueRef q = queue;
@@ -46,12 +48,14 @@ void h2_audio_set_paused(int paused)
 	if (!host_paused)
 		pthread_cond_broadcast(&returned);
 	pthread_mutex_unlock(&lock);
-	if (!q)
-		return;
-	if (paused)
-		AudioQueuePause(q);
-	else if (was_running)
-		AudioQueueStart(q, NULL);
+	if (q)
+	{
+		if (paused)
+			AudioQueuePause(q);
+		else if (was_running)
+			AudioQueueStart(q, NULL);
+	}
+	pthread_mutex_unlock(&queue_op_lock);
 }
 
 static void done(void *unused, AudioQueueRef from, AudioQueueBufferRef buffer)
@@ -99,6 +103,7 @@ static int take_back(unsigned index)
 
 static void let_go(void)
 {
+	pthread_mutex_lock(&queue_op_lock);
 	if (capture_file)
 	{
 		fclose(capture_file);
@@ -109,11 +114,14 @@ static void let_go(void)
 	queue = NULL;
 	running = 0;
 	memset(frames_in, 0, sizeof(frames_in));
+	pthread_cond_broadcast(&returned);
 	pthread_mutex_unlock(&lock);
-	if (!q)
-		return;
-	AudioQueueStop(q, true);
-	AudioQueueDispose(q, true);
+	if (q)
+	{
+		AudioQueueStop(q, true);
+		AudioQueueDispose(q, true);
+	}
+	pthread_mutex_unlock(&queue_op_lock);
 }
 
 static int lost(void)
@@ -143,15 +151,22 @@ int sound_coreaudio_open(void)
 		.mChannelsPerFrame = width,
 		.mBitsPerChannel = 16,
 	};
-	if (AudioQueueNewOutput(&form, done, NULL, NULL, NULL, 0, &queue) != noErr)
+	pthread_mutex_lock(&queue_op_lock);
+	AudioQueueRef q = NULL;
+	if (AudioQueueNewOutput(&form, done, NULL, NULL, NULL, 0, &q) != noErr)
 	{
-		queue = NULL;
+		pthread_mutex_unlock(&queue_op_lock);
 		return 0;
 	}
 	for (unsigned i = 0; i < block_count; ++i)
 	{
-		if (AudioQueueAllocateBuffer(queue, sound_host_period * 2 * width, &blocks[i]) != noErr)
-			return lost();
+		if (AudioQueueAllocateBuffer(q, sound_host_period * 2 * width, &blocks[i]) != noErr)
+		{
+			AudioQueueStop(q, true);
+			AudioQueueDispose(q, true);
+			pthread_mutex_unlock(&queue_op_lock);
+			return 0;
+		}
 		blocks[i]->mUserData = (void *)(uintptr_t)i;
 	}
 	const char *cap = getenv("H2_AUDIO_CAPTURE");
@@ -163,7 +178,11 @@ int sound_coreaudio_open(void)
 	}
 	latency = 0;
 	next_block = 0;
+	pthread_mutex_lock(&lock);
+	queue = q;
 	running = 0;
+	pthread_mutex_unlock(&lock);
+	pthread_mutex_unlock(&queue_op_lock);
 	return 1;
 }
 
@@ -175,23 +194,43 @@ static int play(const int16_t *samples, unsigned frames)
 	in_flight(&many);
 	if (running && !many)
 	{
-		sound_host_underrun();
-		if (AudioQueuePause(queue) != noErr)
-			return lost();
+		pthread_mutex_lock(&queue_op_lock);
 		pthread_mutex_lock(&lock);
-		running = 0;
+		int should_underrun = running && !host_paused && queue != NULL;
+		AudioQueueRef q = queue;
+		if (should_underrun)
+			running = 0;
 		pthread_mutex_unlock(&lock);
+		if (should_underrun)
+		{
+			sound_host_underrun();
+			if (AudioQueuePause(q) != noErr)
+			{
+				pthread_mutex_unlock(&queue_op_lock);
+				return lost();
+			}
+		}
+		pthread_mutex_unlock(&queue_op_lock);
 	}
 	AudioQueueBufferRef block = blocks[next_block];
 	block->mAudioDataByteSize = frames * 2 * width;
 	memcpy(block->mAudioData, samples, block->mAudioDataByteSize);
 	if (capture_file)
 		fwrite(samples, 1, block->mAudioDataByteSize, capture_file);
+	pthread_mutex_lock(&queue_op_lock);
 	pthread_mutex_lock(&lock);
-	frames_in[next_block] = frames;
+	AudioQueueRef q = queue;
+	if (q)
+		frames_in[next_block] = frames;
 	pthread_mutex_unlock(&lock);
-	if (AudioQueueEnqueueBuffer(queue, block, 0, NULL) != noErr)
+	if (!q || AudioQueueEnqueueBuffer(q, block, 0, NULL) != noErr)
+	{
+		pthread_mutex_lock(&lock);
+		frames_in[next_block] = 0;
+		pthread_mutex_unlock(&lock);
+		pthread_mutex_unlock(&queue_op_lock);
 		return lost();
+	}
 	next_block = (next_block + 1) % block_count;
 	in_flight(&many);
 	if (!running && many >= sound_host_first_writes())
@@ -200,9 +239,13 @@ static int play(const int16_t *samples, unsigned frames)
 		int paused_now = host_paused;
 		running = 1;
 		pthread_mutex_unlock(&lock);
-		if (!paused_now && AudioQueueStart(queue, NULL) != noErr)
+		if (!paused_now && AudioQueueStart(q, NULL) != noErr)
+		{
+			pthread_mutex_unlock(&queue_op_lock);
 			return lost();
+		}
 	}
+	pthread_mutex_unlock(&queue_op_lock);
 	return 1;
 }
 
@@ -213,16 +256,25 @@ static unsigned holding(void)
 
 static void finish(int played)
 {
-	if (!queue)
+	pthread_mutex_lock(&queue_op_lock);
+	AudioQueueRef q = queue;
+	if (!q)
+	{
+		pthread_mutex_unlock(&queue_op_lock);
 		return;
+	}
 	unsigned many;
 	in_flight(&many);
 	if (played && many)
 	{
-		if (!running && AudioQueueStart(queue, NULL) != noErr)
+		if (!running && AudioQueueStart(q, NULL) != noErr)
 			played = 0;
 		if (played)
-			AudioQueueFlush(queue);
+			AudioQueueFlush(q);
+	}
+	pthread_mutex_unlock(&queue_op_lock);
+	if (played && many)
+	{
 		for (unsigned i = 0; played && i < block_count; ++i)
 			played = take_back((next_block + i) % block_count);
 	}

@@ -326,6 +326,7 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	[nc addObserver:self selector:@selector(appWillEnterForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
 	[nc addObserver:self selector:@selector(appDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
 	[nc addObserver:self selector:@selector(audioInterrupted:) name:AVAudioSessionInterruptionNotification object:nil];
+	[nc addObserver:self selector:@selector(audioRouteChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
 }
 
 - (void)appDidEnterBackground:(NSNotification *)note
@@ -366,6 +367,22 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 	{
 		[AVAudioSession.sharedInstance setActive:YES error:nil];
 		if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(0);
+	}
+}
+
+- (void)audioRouteChanged:(NSNotification *)note
+{
+	if (!started) return;
+	NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+	if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
+		reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
+		reason == AVAudioSessionRouteChangeReasonCategoryChange)
+	{
+		if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+		{
+			[AVAudioSession.sharedInstance setActive:YES error:nil];
+			if (h2_ios_set_backgrounded) h2_ios_set_backgrounded(0);
+		}
 	}
 }
 
@@ -528,6 +545,9 @@ static void h2_apply_overlay_event(struct h2_overlay_state *input, const hp_inpu
 		}];
 	}
 	[self registerLifecycleObservers];
+	AVAudioSession *audio = AVAudioSession.sharedInstance;
+	[audio setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+	[audio setActive:YES error:nil];
 	[NSFileManager.defaultManager createDirectoryAtPath:HPHalo2Saves() withIntermediateDirectories:YES attributes:nil error:nil];
 	if (&h2_log_sink)
 		h2_log_sink = halo2_log_sink;

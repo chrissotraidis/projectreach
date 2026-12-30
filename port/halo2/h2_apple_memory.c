@@ -215,13 +215,13 @@ int h2_memory_initialize(void)
 		MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
 	{
 		h2_logf("mmap shared window failed");
-		return -1;
+		goto fail;
 	}
 	if (mmap((void *)(h2_guest_base | H2_PHYSICAL), H2_PHYSICAL_SIZE, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
 	{
 		h2_logf("mmap physical console RAM failed");
-		return -1;
+		goto fail;
 	}
 	/* Twin view at 0xf0000000 -> 0x80000000 (RW data only, never PROT_EXEC). */
 	vm_address_t target = (vm_address_t)(h2_guest_base | H2_VIEW);
@@ -232,19 +232,23 @@ int h2_memory_initialize(void)
 	if (kr != KERN_SUCCESS)
 	{
 		h2_logf("vm_remap twin view failed (kr=%d)", (int)kr);
-		return -1;
+		goto fail;
 	}
 	/* Main game thread stack inside guest window. */
 	if (mmap((void *)(h2_guest_base | (H2_STACK_BASE - H2_PAGE)), H2_STACK_SIZE + H2_PAGE,
 		PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
 	{
 		h2_logf("mmap main guest stack failed");
-		return -1;
+		goto fail;
 	}
 	if (mirror_host_data_segments() != 0)
-		return -1;
+		goto fail;
 	h2_logf("reserved 4 GiB guest window at %p (no PROT_EXEC, no JIT)", (void *)h2_guest_base);
 	return 0;
+fail:
+	vm_deallocate(mach_task_self(), reservation, H2_SPAN);
+	h2_guest_base = 0;
+	return -1;
 }
 
 /* ---- Data-only ELF segment loader (NEVER maps PROT_EXEC!) ---- */
@@ -302,7 +306,17 @@ int h2_load_guest_data(const char *elf_path, uint32_t *ctors_start, uint32_t *ct
 	}
 	fclose(f);
 
+	const uint64_t u_size = (uint64_t)size;
 	const h2_elf_hdr *h = (const h2_elf_hdr *)img;
+	if (memcmp(h->ident, "\x7f""ELF", 4) != 0 || h->ident[4] != 2 ||
+		h->phentsize != sizeof(h2_elf_phdr) || h->shentsize != sizeof(h2_elf_shdr) ||
+		h->phoff > u_size || (uint64_t)h->phnum * sizeof(h2_elf_phdr) > u_size - h->phoff ||
+		h->shoff > u_size || (uint64_t)h->shnum * sizeof(h2_elf_shdr) > u_size - h->shoff)
+	{
+		h2_logf("invalid or truncated guest ELF header in %s", elf_path);
+		free(img);
+		return -1;
+	}
 	const h2_elf_phdr *phdrs = (const h2_elf_phdr *)(img + h->phoff);
 	int loaded_segments = 0;
 	for (int i = 0; i < h->phnum; i++)
@@ -310,9 +324,11 @@ int h2_load_guest_data(const char *elf_path, uint32_t *ctors_start, uint32_t *ct
 		const h2_elf_phdr *s = &phdrs[i];
 		if (s->type != 1 /* PT_LOAD */ || !s->memsz)
 			continue;
-		if (s->vaddr + s->memsz > H2_STACK_BASE)
+		if (s->filesz > s->memsz || s->offset > u_size || s->filesz > u_size - s->offset ||
+			s->vaddr > H2_STACK_BASE || s->memsz > H2_STACK_BASE - s->vaddr)
 		{
-			h2_logf("ELF segment reaches 0x%llx past stack", (unsigned long long)(s->vaddr + s->memsz));
+			h2_logf("ELF segment %d out of bounds (vaddr=0x%llx memsz=0x%llx filesz=0x%llx)",
+				i, (unsigned long long)s->vaddr, (unsigned long long)s->memsz, (unsigned long long)s->filesz);
 			free(img);
 			return -1;
 		}
@@ -340,13 +356,29 @@ int h2_load_guest_data(const char *elf_path, uint32_t *ctors_start, uint32_t *ct
 	const h2_elf_sym *syms = NULL;
 	size_t sym_count = 0;
 	const char *strtab = NULL;
+	size_t strtab_size = 0;
 	for (int i = 0; i < h->shnum; i++)
 	{
 		if (shdrs[i].type == 2 /* SHT_SYMTAB */)
 		{
+			if (shdrs[i].offset > u_size || shdrs[i].size > u_size - shdrs[i].offset ||
+				shdrs[i].link >= h->shnum)
+			{
+				h2_logf("invalid guest ELF symtab section");
+				free(img);
+				return -1;
+			}
+			const h2_elf_shdr *strsh = &shdrs[shdrs[i].link];
+			if (strsh->offset > u_size || strsh->size > u_size - strsh->offset || strsh->size == 0)
+			{
+				h2_logf("invalid guest ELF strtab section");
+				free(img);
+				return -1;
+			}
 			syms = (const h2_elf_sym *)(img + shdrs[i].offset);
 			sym_count = shdrs[i].size / sizeof(h2_elf_sym);
-			strtab = (const char *)img + shdrs[shdrs[i].link].offset;
+			strtab = (const char *)img + strsh->offset;
+			strtab_size = (size_t)strsh->size;
 			break;
 		}
 	}
@@ -355,7 +387,11 @@ int h2_load_guest_data(const char *elf_path, uint32_t *ctors_start, uint32_t *ct
 	*entry_main = 0;
 	for (size_t i = 0; i < sym_count; i++)
 	{
+		if (syms[i].name >= strtab_size)
+			continue;
 		const char *name = strtab + syms[i].name;
+		if (!memchr(name, '\0', strtab_size - syms[i].name))
+			continue;
 		if (!strcmp(name, "__start_game_starts"))
 			*ctors_start = (uint32_t)syms[i].value;
 		else if (!strcmp(name, "__stop_game_starts"))
@@ -595,11 +631,15 @@ void window_free(void *address)
 
 void *port_mac_realloc(void *block, size_t size)
 {
+	if (!block)
+		return window_alloc(size, 0);
+	struct head *hdr = (struct head *)((h2_guest_base | (uint32_t)(uintptr_t)block) - HEADER_SIZE);
+	if (hdr->state != HEAP_USED || hdr->size <= HEADER_SIZE)
+		return NULL;
 	void *grown = window_alloc(size, 0);
-	if (grown && block)
+	if (grown)
 	{
-		struct head *hdr = (struct head *)((h2_guest_base | (uint32_t)(uintptr_t)block) - HEADER_SIZE);
-		size_t old = hdr->size - HEADER_SIZE;
+		size_t old = (size_t)(hdr->size - HEADER_SIZE);
 		memcpy(grown, (char *)hdr + HEADER_SIZE, old < size ? old : size);
 		window_free(block);
 	}

@@ -60,6 +60,7 @@ static id<MTLCommandQueue> g_queue;
 static id<MTLRenderPipelineState> g_pipeline;
 #define H2_TEX_RING 3
 static id<MTLTexture> g_textures[H2_TEX_RING];
+static dispatch_semaphore_t g_tex_sem;
 static unsigned g_tex_slot;
 static unsigned g_tex_w, g_tex_h;
 static pthread_mutex_t g_metal_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -127,6 +128,8 @@ static int metal_setup(void)
 		h2_logf("Metal blit pipeline failed: %s", err.localizedDescription.UTF8String);
 		return 0;
 	}
+	if (!g_tex_sem)
+		g_tex_sem = dispatch_semaphore_create(H2_TEX_RING);
 	return 1;
 }
 
@@ -370,25 +373,34 @@ static uint64_t h2_monotonic_ms(void)
 static void h2_rumble_stop_slot_locked(int port)
 {
 	struct h2_rumble_slot *s = &g_rumble[port];
-	if (s->left_player && s->left_playing)
-		[s->left_player stopAtTime:CHHapticTimeImmediate error:nil];
-	if (s->right_player && s->right_playing)
-		[s->right_player stopAtTime:CHHapticTimeImmediate error:nil];
+	@try {
+		if (s->left_player && s->left_playing)
+			[s->left_player stopAtTime:CHHapticTimeImmediate error:nil];
+		if (s->right_player && s->right_playing)
+			[s->right_player stopAtTime:CHHapticTimeImmediate error:nil];
+	} @catch (NSException *ex) { (void)ex; }
 	s->left_playing = s->right_playing = 0;
 	s->last_left = s->last_right = 0;
 }
 
-static void h2_rumble_release_slot_locked(int port)
+static void h2_rumble_teardown_engines_locked(int port)
 {
 	h2_rumble_stop_slot_locked(port);
 	struct h2_rumble_slot *s = &g_rumble[port];
-	if (s->left_engine) [s->left_engine stopWithCompletionHandler:nil];
-	if (s->right_engine && s->right_engine != s->left_engine) [s->right_engine stopWithCompletionHandler:nil];
+	@try {
+		if (s->left_engine) [s->left_engine stopWithCompletionHandler:nil];
+		if (s->right_engine && s->right_engine != s->left_engine) [s->right_engine stopWithCompletionHandler:nil];
+	} @catch (NSException *ex) { (void)ex; }
 	s->left_player = nil;
 	s->right_player = nil;
 	s->left_engine = nil;
 	s->right_engine = nil;
-	s->controller = nil;
+}
+
+static void h2_rumble_release_slot_locked(int port)
+{
+	h2_rumble_teardown_engines_locked(port);
+	g_rumble[port].controller = nil;
 }
 
 static void h2_rumble_drive_motor(GCController *c, GCHapticsLocality locality,
@@ -397,51 +409,83 @@ static void h2_rumble_drive_motor(GCController *c, GCHapticsLocality locality,
 {
 	if (!c || !c.haptics || ![CHHapticEngine class])
 		return;
-	if (intensity <= 0.01f)
-	{
-		if (*ply && *playing)
+	@try {
+		if (intensity <= 0.01f)
 		{
-			[*ply stopAtTime:CHHapticTimeImmediate error:nil];
-			*playing = 0;
+			if (*ply && *playing)
+			{
+				NSError *stopErr = nil;
+				[*ply stopAtTime:CHHapticTimeImmediate error:&stopErr];
+				*playing = 0;
+				if (stopErr)
+				{
+					*ply = nil;
+					*eng = nil;
+				}
+			}
+			return;
 		}
-		return;
-	}
-	if (!*eng)
-	{
-		CHHapticEngine *e = [c.haptics createEngineWithLocality:locality];
-		if (!e)
-			e = [c.haptics createEngineWithLocality:GCHapticsLocalityDefault];
-		if (!e)
-			return;
+		if (!*eng)
+		{
+			CHHapticEngine *e = [c.haptics createEngineWithLocality:locality];
+			if (!e)
+				e = [c.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+			if (!e)
+				return;
+			e.autoShutdownEnabled = YES;
+			NSError *err = nil;
+			[e startAndReturnError:&err];
+			if (err)
+				return;
+			CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
+			CHHapticEventParameter *pShp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
+			CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+				parameters:@[pInt, pShp] relativeTime:0 duration:1.0];
+			CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
+			if (!pat || err)
+				return;
+			id<CHHapticAdvancedPatternPlayer> player = [e createAdvancedPlayerWithPattern:pat error:&err];
+			if (!player || err)
+				return;
+			player.loopEnabled = YES;
+			*eng = e;
+			*ply = player;
+		}
 		NSError *err = nil;
-		[e startAndReturnError:&err];
+		CHHapticDynamicParameter *dyn = [[CHHapticDynamicParameter alloc]
+			initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+			value:fminf(1.0f, intensity) relativeTime:0];
+		[*ply sendParameters:@[dyn] atTime:CHHapticTimeImmediate error:&err];
 		if (err)
+		{
+			/* Engine was invalidated (e.g. backgrounding or haptics server reset); recreate next tick. */
+			*ply = nil;
+			*eng = nil;
+			*playing = 0;
 			return;
-		CHHapticEventParameter *pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
-		CHHapticEventParameter *pShp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
-		CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
-			parameters:@[pInt, pShp] relativeTime:0 duration:1.0];
-		CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
-		if (!pat || err)
-			return;
-		id<CHHapticAdvancedPatternPlayer> player = [e createAdvancedPlayerWithPattern:pat error:&err];
-		if (!player || err)
-			return;
-		player.loopEnabled = YES;
-		*eng = e;
-		*ply = player;
-	}
-	CHHapticDynamicParameter *dyn = [[CHHapticDynamicParameter alloc]
-		initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
-		value:fminf(1.0f, intensity) relativeTime:0];
-	[*ply sendParameters:@[dyn] atTime:CHHapticTimeImmediate error:nil];
-	if (!*playing)
-	{
-		NSError *err = nil;
-		[*eng startAndReturnError:nil];
-		[*ply startAtTime:CHHapticTimeImmediate error:&err];
-		if (!err)
-			*playing = 1;
+		}
+		if (!*playing)
+		{
+			NSError *startErr = nil;
+			[*eng startAndReturnError:&startErr];
+			if (!startErr)
+				[*ply startAtTime:CHHapticTimeImmediate error:&startErr];
+			if (startErr)
+			{
+				*ply = nil;
+				*eng = nil;
+				*playing = 0;
+			}
+			else
+			{
+				*playing = 1;
+			}
+		}
+	} @catch (NSException *ex) {
+		(void)ex;
+		*ply = nil;
+		*eng = nil;
+		*playing = 0;
 	}
 }
 
@@ -456,11 +500,16 @@ static void h2_update_rumble_all(void)
 		for (int port = 0; port < 4; port++)
 		{
 			struct h2_rumble_slot *s = &g_rumble[port];
+			if (bg)
+			{
+				if (s->left_engine || s->right_engine || s->left_playing || s->right_playing)
+					h2_rumble_teardown_engines_locked(port);
+				continue;
+			}
 			if (!s->controller || !s->controller.haptics)
 				continue;
 			unsigned short left = 0, right = 0;
-			if (!bg)
-				port_gamepad_rumble(port, &left, &right);
+			port_gamepad_rumble(port, &left, &right);
 			if (left == s->last_left && right == s->last_right)
 				continue;
 			if ((left || right) && (s->last_left || s->last_right) && (now - s->last_ms) < 40)
@@ -616,6 +665,26 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 			pthread_mutex_unlock(&g_metal_lock);
 			return 0;
 		}
+		id<CAMetalDrawable> drawable = [g_layer nextDrawable];
+		if (!drawable)
+		{
+			pthread_mutex_unlock(&g_metal_lock);
+			return 1;
+		}
+		unsigned dw = (unsigned)drawable.texture.width;
+		unsigned dh = (unsigned)drawable.texture.height;
+		if (!dw || !dh)
+		{
+			pthread_mutex_unlock(&g_metal_lock);
+			return 1;
+		}
+		dispatch_semaphore_t sem = g_tex_sem;
+		if (sem && dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) != 0)
+		{
+			/* All H2_TEX_RING slots are still sampled by in-flight GPU work; drop this frame safely. */
+			pthread_mutex_unlock(&g_metal_lock);
+			return 1;
+		}
 		if (!g_textures[0] || g_tex_w != width || g_tex_h != height)
 		{
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -631,14 +700,6 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 		id<MTLTexture> tex = g_textures[g_tex_slot];
 		g_tex_slot = (g_tex_slot + 1) % H2_TEX_RING;
 		[tex replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels bytesPerRow:pitch];
-		id<CAMetalDrawable> drawable = [g_layer nextDrawable];
-		if (!drawable)
-		{
-			pthread_mutex_unlock(&g_metal_lock);
-			return 1;
-		}
-		unsigned dw = (unsigned)drawable.texture.width;
-		unsigned dh = (unsigned)drawable.texture.height;
 		struct port_window_picture fit = { 0 };
 		if (atomic_load(&g_fill_screen))
 		{
@@ -668,12 +729,20 @@ static int apple_show(const unsigned char *pixels, unsigned width, unsigned heig
 		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
 
 		id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+		if (!cb)
+		{
+			if (sem) dispatch_semaphore_signal(sem);
+			pthread_mutex_unlock(&g_metal_lock);
+			return 1;
+		}
 		id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
 		[enc setRenderPipelineState:g_pipeline];
 		[enc setVertexBytes:rect length:sizeof(rect) atIndex:0];
 		[enc setFragmentTexture:tex atIndex:0];
 		[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 		[enc endEncoding];
+		if (sem)
+			[cb addCompletedHandler:^(id<MTLCommandBuffer> completed) { (void)completed; dispatch_semaphore_signal(sem); }];
 		[cb presentDrawable:drawable];
 		[cb commit];
 		pthread_mutex_unlock(&g_metal_lock);
