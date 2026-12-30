@@ -121,6 +121,15 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         self.assertIn('known_biased', bias_cpp)
         self.assertIn('is_biased_allocator_call', bias_cpp)
 
+    def test_loop6_direct_threaded_neon_and_reg_dot_safeguards(self):
+        vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
+        self.assertIn('H2_DEFINE_RUNNER', vjit_c)
+        self.assertIn('H2_OP_END', vjit_c)
+        self.assertIn('H2_OP_POS_IN', vjit_c)
+        self.assertIn('H2_OP_POS_OUT', vjit_c)
+        self.assertIn('H2_OP_DOT3_REG', vjit_c)
+        self.assertIn('H2_OP_DOT4_REG', vjit_c)
+
     def test_bundled_ffmpeg_has_no_jit_or_homebrew_deps(self):
         import subprocess
         ff_root = ROOT / 'ref/halo2-build/ffmpeg/out'

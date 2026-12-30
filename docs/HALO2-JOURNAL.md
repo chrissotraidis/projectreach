@@ -234,3 +234,14 @@
   - Live Mac Catalyst 4P Coagulation on final package: `30.01 FPS`, `1.94 ms` rec, `3.41 ms` vtx, `8.97 MB` live stereo PCM (`rms=1306.4`, `peak=26537`), flat `1` kqueue FD across 47.2s.
   - Live dual-Simulator verification on fresh Loop 4+5 `HaloPad.app`: **iPad Pro 13-inch (M5)** (`30 FPS` Title -> Campaign Options -> `0.9%` BG CPU -> clean resume) & **iPhone 17 Pro** (Halo 2 card -> Title -> `0.8%` BG CPU -> clean resume).
   - Final gate: `test_halo2_*.py` **22/22 PASS**, `test_xbox_*.py` **494/494 PASS**, `scripts/check-repo-safety.sh` **PASS**, `ref/halo2-decompiled` **CLEAN**, `generated/final-mac/HaloPad-mac.zip` (33 MiB) & `generated/final-ios/HaloPad.ipa` (35 MiB) strict codesign OK, `0` Homebrew deps, `0` JIT/`execv` symbols.
+
+
+## 2026-12-30 — Loop 6 Direct-Threaded NEON Dispatch & Register-Register Lighting Dot Products (S1–S2)
+- **Changes (`port/halo2/h2_no_vertex_jit.c`, `tests/test_halo2_no_jit.py`):**
+  1. Replaced `switch (s->op)` with compile-time-specialized direct-threaded computed-goto runners (`H2_DEFINE_RUNNER` generating `h2_rows_run_4`, `h2_rows_run_1`, and `h2_rows_run_short` with dedicated per-opcode indirect branch sites for Apple Silicon branch prediction).
+  2. Added `H2_OP_END` sentinel (eliminating loop bounds check and stride multiply) and compile-time expanded `H2_OP_POS_IN` / `H2_OP_POS_OUT` opcodes (eliminating `s->position`/`s->position_back` checks on >95% of shader steps).
+  3. Added zero-spill `H2_OP_DOT3_REG` and `H2_OP_DOT4_REG` opcodes for register-register lighting dot products (`N·L`, `N·H`, `V·R`).
+- **Verification & Evidence (`docs/artifacts/2026-12-30/halo2-loop6/`):**
+  - `HALO2_PORT_VERTEX_CODE=check` across 3 heavy multi-viewport workloads: **9,100,000 blocks (~145.6M vertices), 0 mismatches, 0 fallbacks** (`check_cairo_2p`: 2.6M, `check_coag_4p`: 3.1M, `check_waterworks_4p`: 3.4M).
+  - Warm-cache interleaved A-B-A-B on Cairo Station 2P Co-op: Loop 5 `vtx=3.48ms` (`12,765` tris), `cpu=12.18ms` → Loop 6 `vtx=3.47ms` (`13,004` tris, **-2.2%** per triangle), `cpu=12.09ms` (**-0.7%**), `30.00 FPS`; `sample` profile showed `h2_step_generic` dropped **-30.6%** (`49 → 34` samples).
+  - Unit tests & safety: `test_halo2_*.py` **23/23 PASS**, `test_xbox_*.py` **494/494 PASS**, `scripts/check-repo-safety.sh` **PASS**.
