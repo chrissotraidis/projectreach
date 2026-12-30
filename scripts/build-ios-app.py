@@ -367,7 +367,9 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
             if mvk:
                 fw.mkdir(parents=True, exist_ok=True)
                 dst_mvk = fw / 'libMoltenVK.dylib'
-                shutil.copy2(mvk, dst_mvk)
+                lipo = subprocess.run(['lipo', '-thin', 'arm64', str(mvk), '-output', str(dst_mvk)], capture_output=True)
+                if lipo.returncode != 0:
+                    shutil.copy2(mvk, dst_mvk)
                 dst_mvk.chmod(0o755)
                 subprocess.run(['install_name_tool', '-id', '@rpath/libMoltenVK.dylib', str(dst_mvk)], check=True)
                 subprocess.run(['codesign', '--force', '--sign', identity or '-', '--timestamp=none', str(dst_mvk)], check=True)
@@ -404,10 +406,14 @@ def package(exe, out, work, target=TARGET, identity=None, provisioning=None, pro
             ROOT / 'generated' / 'halo2-moltenvk' / 'MoltenVK' / 'LICENSE',
             pathlib.Path('/opt/homebrew/Cellar/molten-vk/1.4.2/LICENSE'),
         ) if p.is_file()), None)
+        h2_license = next((p for p in (
+            ROOT / 'ref' / 'halo2-decompiled' / 'LICENSE',
+            ROOT / 'ref' / 'halo2-decompiled' / 'COPYING',
+        ) if p.is_file()), None)
         for notice_src, notice_name in (
             (ff_dir / 'FFmpeg-LGPL-2.1.txt', 'FFmpeg-LGPL-2.1.txt'),
             (mvk_license, 'MoltenVK-LICENSE.txt'),
-            (ROOT / 'ref' / 'halo2-decompiled' / 'COPYING', 'halo2-decompiled-GPL-3.0.txt'),
+            (h2_license, 'halo2-decompiled-GPL-3.0.txt'),
         ):
             if notice_src and notice_src.is_file():
                 shutil.copy2(notice_src, notices_dir / notice_name)

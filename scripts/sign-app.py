@@ -53,6 +53,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='halopad-sign-') as folder:
         entitlements_path = pathlib.Path(folder) / 'entitlements.plist'
         entitlements_path.write_bytes(plistlib.dumps(entitlements))
+        frameworks_dir = app / 'Frameworks'
+        if frameworks_dir.is_dir():
+            for item in sorted(frameworks_dir.iterdir()):
+                if item.suffix in ('.framework', '.dylib'):
+                    subprocess.run(['codesign', '--force', '--sign', a.identity, '--timestamp=none', str(item)], check=True)
         subprocess.run(['codesign', '--force', '--sign', a.identity, '--entitlements', str(entitlements_path), '--timestamp=none', str(app)], check=True)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
     print('signed', app)

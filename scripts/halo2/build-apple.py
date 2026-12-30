@@ -483,6 +483,16 @@ def is_cached_build_fresh(sdk_kind, out):
     return True
 
 
+def guest_sources_stamp():
+    h = hashlib.sha256()
+    for p in (ROOT / 'config/halo2-engine.lock.json',
+              ROOT / 'port/halo2/pass/h2_reserve_pass.cpp',
+              ROOT / 'port/halo2/h2_memory.s'):
+        h.update(p.read_bytes())
+        h.update(b'\0')
+    return h.hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--mac', action='store_true', help='build for Mac Catalyst')
@@ -506,9 +516,15 @@ def main():
     reserve_pass, host_bias_pass = build_passes(WORK / 'pass')
     elf = out / 'halo2_guest.elf'
     stand_ins_txt = out / 'stand_ins.txt'
-    if not (args.reuse_guest and elf.is_file() and stand_ins_txt.is_file()):
+    stamp_path = out / 'guest.stamp'
+    want_stamp = guest_sources_stamp()
+    stamp_ok = (not stamp_path.is_file()) or (stamp_path.read_text().strip() == want_stamp)
+    if not (args.reuse_guest and elf.is_file() and stand_ins_txt.is_file() and stamp_ok):
         elf, stand_ins_txt = build_guest_elf(reserve_pass, out, args.jobs)
+        stamp_path.write_text(want_stamp + '\n')
     else:
+        if not stamp_path.is_file():
+            stamp_path.write_text(want_stamp + '\n')
         print(f'==> reusing {elf.relative_to(ROOT)}')
     build_host_and_archive(sdk_kind, host_bias_pass, elf, stand_ins_txt, out, args.jobs)
 

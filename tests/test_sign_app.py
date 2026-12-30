@@ -90,6 +90,36 @@ class SignAppTests(unittest.TestCase):
         self.run_sign('xbox', check_only=True)
         self.run_sign('xbox', check_only=True, profile_error=True)
 
+    def test_embedded_frameworks_are_signed_before_app_bundle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            app = root / 'HaloPad.app'
+            app.mkdir()
+            (app / 'Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'dev.halopad.HaloPad',
+                'CFBundleSupportedPlatforms': ['iPhoneOS'],
+            }))
+            for name in ('build.json', 'halo_guest.elf', 'brokers.txt'):
+                p = app / 'data/xbox' / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('inert')
+            for fw in ('MoltenVK.framework', 'libavcodec.framework', 'libavutil.framework'):
+                (app / 'Frameworks' / fw).mkdir(parents=True, exist_ok=True)
+            profile = root / 'profile'
+            profile.write_text('inert profile')
+            calls = []
+            with patch.object(sys, 'argv', ['sign-app.py', str(app), '--identity', 'Apple Dev', '--profile', str(profile)]), \
+                    patch.object(sign_app, 'check', return_value={'get-task-allow': True}), \
+                    patch.object(sign_app.subprocess, 'run', side_effect=lambda cmd, **kw: calls.append(cmd)):
+                sign_app.main()
+            self.assertEqual(len(calls), 5)
+            self.assertEqual(calls[0], ['codesign', '--force', '--sign', 'Apple Dev', '--timestamp=none', str(app / 'Frameworks/MoltenVK.framework')])
+            self.assertEqual(calls[1], ['codesign', '--force', '--sign', 'Apple Dev', '--timestamp=none', str(app / 'Frameworks/libavcodec.framework')])
+            self.assertEqual(calls[2], ['codesign', '--force', '--sign', 'Apple Dev', '--timestamp=none', str(app / 'Frameworks/libavutil.framework')])
+            self.assertEqual(calls[3][:4], ['codesign', '--force', '--sign', 'Apple Dev'])
+            self.assertEqual(calls[3][-1], str(app))
+            self.assertEqual(calls[4], ['codesign', '--verify', '--deep', '--strict', str(app)])
+
 
 if __name__ == '__main__':
     unittest.main()
