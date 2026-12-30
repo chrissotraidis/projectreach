@@ -118,3 +118,14 @@ Replaced with a 2-way 128-slot pure-data plan cache (`h2_plan_cache`, verified b
 
 - **Bit-exact verification (`HALO2_PORT_VERTEX_CODE=check`):** `3,500,000` vertex blocks on 4P Coagulation + `8,500,000` vertex blocks on Campaign (`12,000,000` blocks ≈ **192,000,000 vertices**) — **`0` mismatches**.
 - **Post-optimization `sample`:** `port_program_plan_rows` and `_platform_memmove` completely eliminated from active hotspots.
+
+## Round 4 (Loop 3 / L1): Outlined L1-ICache-Resident 4-Group-Parallel NEON
+
+ARM64 disassembly (`otool -tv`) showed inlining the cold `H2_OP_GENERIC` fallback + short-block path expanded `_port_row_code_run` to `9,390` instructions (`37.5 KiB`) and `461` stack stores. Outlining `h2_step_generic`, `h2_step_compare`, `h2_step_scalar_fast`, and `h2_rows_run_short` (`__attribute__((noinline))`) plus plan-time cross-component alias detection (`h2_has_cross_comp_alias`) for 4-group-parallel register ops (`H2_OP_MAD_REG`, `MUL_REG`, `ADD_REG`) with independent per-group `nan_ok[4]` masks:
+- **Code size:** `9,390` → **`1,660` instructions (`5.7×` smaller, 6.6 KiB, 100% L1-icache resident)**
+- **Stack stores:** `461` → **`24` (`-94.8%`)**
+- **4P Split-Screen Coagulation (`SPLIT_SCREEN_DETAIL=1`, clean idle):** `vtx` **`5.16 → 4.16 ms` (`-19.4%`)**, locked **`30.00 FPS`** (`3,300,000` blocks ≈ 52.8M vertices verified `0` mismatches via `HALO2_PORT_VERTEX_CODE=check`).
+- **Additional Loop-3 Workloads (all locked 30 FPS with `SPLIT_SCREEN_DETAIL=1`):**
+  - 2-Player Side-by-Side Co-op Campaign (Cairo Station Legendary): **`29.99 FPS`**, `12.50 ms` CPU, `4.78 ms` vtx
+  - 4-Player Capture the Flag (Coagulation, `34,992` tris): **`30.00 FPS`**, `16.55 ms` CPU, `5.72 ms` vtx
+  - 4-Player Oddball (Lockout, `17,936` tris): **`30.00 FPS`**, `12.12 ms` CPU, `3.69 ms` vtx

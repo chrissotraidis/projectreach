@@ -148,7 +148,10 @@ class Halo2NoJitCodeInspectionTests(unittest.TestCase):
         vjit_c = (PORT_H2 / 'h2_no_vertex_jit.c').read_text()
         self.assertIn('H2_PLAN_CACHE_SLOTS', vjit_c)
         self.assertIn('H2_OP_DOT4_CONST_B', vjit_c)
+        self.assertIn('H2_OP_MAD_REG', vjit_c)
+        self.assertIn('h2_step_generic', vjit_c)
         self.assertIn('vmulq_laneq_f32', vjit_c)
+        self.assertIn('static float rx, ry;', h2_m)
 
         build_py = (ROOT / 'scripts/build-ios-app.py').read_text()
         self.assertIn('CoreHaptics', build_py)

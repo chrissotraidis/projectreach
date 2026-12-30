@@ -72,9 +72,16 @@ static void h2_attach_mouse(GCMouse *mouse)
 	GCMouseInput *m = mouse.mouseInput;
 	m.mouseMovedHandler = ^(GCMouseInput *input, float dx, float dy) {
 		(void)input;
+		static float rx, ry; /* Keep sub-pixel fractions across slow micro-aim deltas. */
+		if (!h2_pointer_locked()) { rx = ry = 0; return; }
 		double speed = HPSettings.shared.mouseSpeed;
-		if (h2_pointer_locked() && h2_ios_add_look)
-			h2_ios_add_look((float)(dx * speed), (float)(-dy * speed));
+		rx += (float)(dx * speed);
+		ry -= (float)(dy * speed);
+		int ix = (int)rx, iy = (int)ry;
+		rx -= (float)ix;
+		ry -= (float)iy;
+		if ((ix || iy) && h2_ios_add_look)
+			h2_ios_add_look((float)ix, (float)iy);
 	};
 	m.leftButton.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL p) {
 		(void)b; (void)v;
