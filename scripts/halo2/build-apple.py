@@ -30,8 +30,22 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UPSTREAM = ROOT / 'ref' / 'halo2-decompiled'
 WORK = ROOT / 'ref' / 'halo2-build'
-LLVM22 = pathlib.Path('/opt/homebrew/opt/llvm@22/bin')
-LLD22 = pathlib.Path('/opt/homebrew/opt/lld@22/bin')
+def _find_llvm22_bin(formula, tool, needle):
+    for cand in (pathlib.Path(f'/opt/homebrew/opt/{formula}@22/bin'),
+                 pathlib.Path(f'/opt/homebrew/opt/{formula}/bin')):
+        exe = cand / tool
+        if exe.is_file():
+            try:
+                out = subprocess.check_output([str(exe), '--version'], text=True, stderr=subprocess.STDOUT)
+                if needle in out.splitlines()[0]:
+                    return cand
+            except OSError:
+                pass
+    return pathlib.Path(f'/opt/homebrew/opt/{formula}@22/bin')
+
+
+LLVM22 = _find_llvm22_bin('llvm', 'clang', 'version 22.')
+LLD22 = _find_llvm22_bin('lld', 'ld.lld', 'LLD 22.')
 
 GUEST_C = ['port/macos/guest/strings.c']
 STRONG_DEFS = 'TDBR'

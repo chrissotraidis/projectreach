@@ -248,7 +248,19 @@ if [ $XBOX = 1 ]; then
 	XBOX_SETTING=on
 	# Build or reuse the pinned Halo 2 engine (zero-JIT AOT + MoltenVK + minimal LGPL FFmpeg).
 	if [ "$HALO2" != 0 ] && { [ "$HALO2" = 1 ] || [ -f scripts/halo2/build-apple.py ]; }; then
-		if [ -x /opt/homebrew/opt/llvm@22/bin/clang ] && [ -x /opt/homebrew/opt/lld@22/bin/ld.lld ]; then
+		H2_LLVM_BIN=""
+		H2_LLD_BIN=""
+		if [ -x /opt/homebrew/opt/llvm@22/bin/clang ]; then
+			H2_LLVM_BIN=/opt/homebrew/opt/llvm@22/bin
+		elif [ -x /opt/homebrew/opt/llvm/bin/clang ] && /opt/homebrew/opt/llvm/bin/clang --version | head -n 1 | grep -q 'version 22\.'; then
+			H2_LLVM_BIN=/opt/homebrew/opt/llvm/bin
+		fi
+		if [ -x /opt/homebrew/opt/lld@22/bin/ld.lld ]; then
+			H2_LLD_BIN=/opt/homebrew/opt/lld@22/bin
+		elif [ -x /opt/homebrew/opt/lld/bin/ld.lld ] && /opt/homebrew/opt/lld/bin/ld.lld --version | head -n 1 | grep -q 'LLD 22\.'; then
+			H2_LLD_BIN=/opt/homebrew/opt/lld/bin
+		fi
+		if [ -n "$H2_LLVM_BIN" ] && [ -n "$H2_LLD_BIN" ]; then
 			step "fetching and building Halo 2 engine (zero-JIT AOT + MoltenVK + LGPL FFmpeg)"
 			sh scripts/halo2/fetch-source.sh >/dev/null
 			sh scripts/halo2/fetch-moltenvk.sh >/dev/null
@@ -257,10 +269,10 @@ if [ $XBOX = 1 ]; then
 			[ ! -f ref/halo2-build/out/halo2_guest.elf ] || H2_REUSE=(--reuse-guest)
 			$PY scripts/halo2/build-apple.py $XSDK_FLAG ${H2_REUSE[@]+"${H2_REUSE[@]}"} --jobs "$JOBS"
 		elif [ "$HALO2" = 1 ]; then
-			echo "missing llvm@22 / lld@22 for Halo 2: brew install llvm@22 lld@22" >&2
+			echo "missing LLVM 22 / LLD 22 for Halo 2: brew install llvm@22 lld@22" >&2
 			exit 2
 		else
-			echo "Halo 2 engine skipped: install llvm@22 and lld@22 via Homebrew (brew install llvm@22 lld@22) to include Halo 2."
+			echo "Halo 2 engine skipped: install LLVM 22 and LLD 22 via Homebrew (brew install llvm@22 lld@22) to include Halo 2."
 		fi
 	fi
 else
