@@ -72,10 +72,10 @@ Pick the path for the computer you have. Both are free.
 | Mac with Apple silicon | Xbox edition, or both editions | [PadMint](#on-an-apple-silicon-mac) |
 | Windows, Linux, an Intel Mac, or anything else | Xbox edition | [GitHub, in your browser](#on-windows-linux-or-any-computer) |
 
-[HaloPad 0.3.18](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.18)
-builds OpenCE 410 (network version 44), with dedicated server browsing through native HTTPS.
-Custom Edition 1.10 remains available in combined builds. See the
-[status log](STATUS.md) for validation and untested coverage.
+**HaloPad 0.4.0** builds OpenCE 410 (network version 44) and pinned `halo2-decompiled`
+(`d46f161d`, MoltenVK 1.4.2 + minimal LGPL FFmpeg 7.1.1) with zero JIT. Custom Edition 1.10
+remains available in combined builds. See the [status log](STATUS.md) for validation and
+untested coverage.
 
 ### On an Apple silicon Mac
 
@@ -148,12 +148,12 @@ The device install script now stops an Xbox-only replacement when it finds your
 Custom Edition game files; other signing tools may not perform this check.
 
 **Online play requires compatible game engines.** Each HaloPad release builds the OpenCE
-revision recorded in `config/xbox-release.json`. HaloPad 0.3.18 builds OpenCE
+revision recorded in `config/xbox-release.json`. HaloPad 0.4.0 builds OpenCE
 410, network version 44. **Updates…** on the edition picker shows your installed
 engine and network version.
 
-HaloPad 0.3.16 and 0.3.17 also use network version 44, so they still play with
-0.3.18 and current OpenCE games. OpenCE 410 additionally plays with network
+HaloPad 0.3.16, 0.3.17 and 0.3.18 also use network version 44, so they still play with
+0.4.0 and current OpenCE games. OpenCE 410 additionally plays with network
 version 43 outside MCC maps. Updating from 0.3.15 or earlier requires a rebuilt
 app; refreshing the signed network policy cannot upgrade an older engine.
 

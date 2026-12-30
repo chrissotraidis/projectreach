@@ -96,8 +96,8 @@ iPad, sign the update with the same identity or Apple ID. With PadMint, build ag
 with the same game file. With GitHub, press **Sync fork** and run the workflow again.
 If you play Custom Edition, rebuild both editions to keep it.
 
-**Online play needs matching network versions.** HaloPad 0.3.18 builds OpenCE 410,
-network version 44, so it plays with 0.3.16, 0.3.17 and current OpenCE games.
+**Online play needs matching network versions.** HaloPad 0.4.0 builds OpenCE 410,
+network version 44, so it plays with 0.3.16, 0.3.17, 0.3.18 and current OpenCE games.
 **Updates…** on the edition picker shows your engine and network version. Updating
 from 0.3.15 or earlier requires a rebuilt app. See
 [updating HaloPad](docs/PLAYER_GUIDE.md#updating-halopad).
@@ -107,15 +107,16 @@ Every step, the GitHub route and Custom Edition setup are in the
 
 ## Current status
 
-[HaloPad 0.3.18](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.18)
-is the current release. It updates the Xbox engine to OpenCE 410 with faster map
-transfers from hosts, co-op cutscene fixes, text chat in player-hosted public games,
-a server browser sorted by players, and overshield and shield-effect fixes. The PC
-Custom Edition engine is unchanged. For 0.3.18, clean PadMint builds passed for
-iPhone/iPad and Mac, the Mac app reached Halo's main menu, and an iPhone 14 updated
-in place with every save unchanged and reached the main menu at about 58 fps. A
-campaign level, multiplayer with another player, map transfer, co-op and the iPad
-Pro were not tested for this release.
+**HaloPad 0.4.0** adds the **Halo 2 (2004 original Xbox)** edition alongside
+OpenCE 410 (network version 44) and Halo Custom Edition 1.10. Halo 2 brings all 15
+Campaign missions, all 12 Multiplayer maps, 2-player co-op & 4-player split-screen,
+System Link LAN, Bink intro films & WMA music (minimal LGPL FFmpeg 7.1.1), Widescreen
+16:9 / Classic 4:3, live Fill Screen, keyboard & mouse, CoreHaptics rumble, and sub-pixel
+touch aiming with zero JIT. Both Mac Catalyst and iPhoneOS packages built and audited
+cleanly on GitHub Actions (`macos-15`), and live Halo 2 gameplay passed on Apple silicon
+Mac Catalyst and the iPad Pro 13-inch (M5) and iPhone 17 Pro Simulators; physical
+iPhone/iPad testing for Halo 2 is pending. [HaloPad 0.3.18](https://github.com/chrissotraidis/projectreach/releases/tag/v0.3.18)
+remains the latest published tag until `v0.4.0` is tagged.
 
 | Area | Where it stands |
 | --- | --- |

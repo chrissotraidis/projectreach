@@ -3,7 +3,7 @@
 Player-facing changes by release. Validation for each release is in the
 [status log](STATUS.md).
 
-- **Unreleased (main): Halo 2 (2004 original Xbox) edition preview.** Adds **Halo 2**
+- **0.4.0: Halo 2 (2004 original Xbox) edition preview.** Adds **Halo 2**
   as a third card on the edition picker beside **Halo: Combat Evolved (Xbox)** and
   **Halo Custom Edition (PC)**. Imports your own 2004 retail Halo 2 original Xbox disc
   image (`.iso` or `.xiso`, build `02.09.27.09809`, no title updates) into an isolated

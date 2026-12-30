@@ -1,22 +1,30 @@
 # HaloPad status
 
-## Halo 2 (2004 original Xbox) preview support
+## HaloPad 0.4.0: Halo 2 (2004 original Xbox) edition preview
 
-Merged to `main` (personal builds; physical iPhone/iPad testing pending). Adds **Halo 2** as a
-third edition on HaloPad's launch picker beside **Halo: Combat Evolved (Xbox)** and **Halo Custom
-Edition (PC)**, powered by pinned `kirklandsig/halo2-decompiled` (`d46f161d`, GPL-3.0-or-later,
-zero-JIT ahead-of-time ARM64 translation + direct-threaded NEON vertex evaluator), **MoltenVK 1.4.2**
-(Apache-2.0) on Metal, and minimal **LGPL-2.1-or-later FFmpeg 7.1.1** (`bink`, `binkaudio_dct`,
+Prepared on `main` (personal builds; physical iPhone/iPad testing pending before public tag).
+Adds **Halo 2** as a third edition on HaloPad's launch picker beside **Halo: Combat Evolved (Xbox)**
+(OpenCE 410, network version 44) and **Halo Custom Edition (PC)**, powered by pinned
+`kirklandsig/halo2-decompiled` (`d46f161d`, GPL-3.0-or-later, zero-JIT ahead-of-time ARM64
+translation + direct-threaded NEON vertex evaluator), **MoltenVK 1.4.2** (Apache-2.0, SHA-256
+verified) on Metal, and minimal **LGPL-2.1-or-later FFmpeg 7.1.1** (`bink`, `binkaudio_dct`,
 `binkaudio_rdft`, `wmav2`).
 
-- **Verified:** All 15/15 Campaign missions (`00a_introduction` → `08b_deltacontrol`), all 12/12
-  Multiplayer maps (`Lockout` → `Foundation`), 2-player co-op & 4-player split-screen (`SPLIT_SCREEN_DETAIL=1`,
-  locked 30 FPS), live 2-instance System Link LAN match, keyboard/mouse (`MOUSE_AIM=1`), 4-controller
-  `CoreHaptics` rumble, Bink intro film + WMA music + live 48 kHz stereo audio (`0` underruns),
-  retail 4.3 GB disc import & rejection tests, isolated saves + automatic pin-change backups, and
-  live iPad Pro 13-inch (M5) & iPhone 17 Pro Simulators (`0.3–1.7%` background CPU, sub-pixel touch
-  aiming, 16:9 Widescreen + `Fill Screen`). Zero JIT, zero `PROT_EXEC`, zero `posix_spawn` symbols
-  in `libhalopad-halo2.a`, zero `/opt/homebrew` runtime dependencies.
+- **Cold GitHub Actions CI (`macos-15`, Xcode 26.3, run #52837207826 on `cdef27e`):** Passed all
+  stages (`tests_xbox` 46.2s, `tests_builder` 12.0s, `build_mac` 1293.8s -> 35.2 MB `HaloPad-Mac.zip`,
+  `audit_mac` PASS, `build_ios` 622.8s -> 37.0 MB `HaloPad.ipa`, `audit_ios` PASS, `verify_candidate`
+  PASS) including full Halo 2 + MoltenVK + LGPL FFmpeg build from scratch and strict notice audits.
+- **Verified locally & on Virtual Devices:** All 15/15 Campaign missions (`00a_introduction` →
+  `08b_deltacontrol`), all 12/12 Multiplayer maps (`Lockout` → `Foundation`), 2-player co-op &
+  4-player split-screen (`SPLIT_SCREEN_DETAIL=1`, locked 30 FPS), live 2-instance System Link LAN
+  match, keyboard/mouse (`MOUSE_AIM=1`), 4-controller `CoreHaptics` rumble, Bink intro film + WMA
+  music + synchronized 48 kHz stereo audio (`0` underruns), retail 4.3 GB disc import & rejection
+  tests, isolated saves + automatic pin-change backups, embedded-framework device re-signing
+  (`scripts/sign-app.py`), strict `package_audit.py` PASS on Mac + iOS, and live **iPad Pro
+  13-inch (M5)** (`About These Builds`, `⋯` menu, live 3D Outskirts Campaign with Battle Rifle fire
+  and sub-pixel touch aiming, `1.3%` BG CPU, clean resume) & **iPhone 17 Pro** (Halo 2 card, live
+  16:9 3D Halo 2, `0.7%` BG CPU, clean resume) Simulators. Zero JIT, zero `PROT_EXEC`, zero
+  `posix_spawn` symbols in `libhalopad-halo2.a`, zero `/opt/homebrew` runtime dependencies.
 - **Not yet tested:** Physical iPhone/iPad install and extended handheld play.
 - **Details:** [Halo 2 status](HALO2-STATUS.md) · [Halo 2 journal](HALO2-JOURNAL.md) ·
   [Halo 2 iOS execution](HALO2-IOS-EXECUTION.md) · [Halo 2 renderer](HALO2-RENDERER.md) ·
